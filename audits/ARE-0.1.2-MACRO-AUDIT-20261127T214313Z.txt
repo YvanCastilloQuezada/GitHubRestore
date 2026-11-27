@@ -1,0 +1,8 @@
+ARE 0.1.2 MACRO AUDIT — 20261127T214313Z
+Archive SHA actual: eef1c348190325ef342bf46798bfc9148a470bd1016bea0c39df6595e6237dd4
+Archive SHA expected: eef1c348190325ef342bf46798bfc9148a470bd1016bea0c39df6595e6237dd4
+Compile return code: 0
+Unit tests return code: 0
+CLI help return code: 0
+Workspace: /tmp/are012-macro-audit.XUhjVF
+Raw output should be reviewed in the terminal; package extracted only to temporary workspace.
