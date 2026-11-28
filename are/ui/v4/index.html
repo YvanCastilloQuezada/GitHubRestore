@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ARE — ARKI Recovery Engine V4</title>
+<link rel="stylesheet" href="styles.css?v=V4.10-GENEALOGY">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><div class="logo">ARE</div><div><h1>ARE — ARKI Recovery Engine <small>V4.0</small></h1><p>Cockpit de Recuperación, Investigación y Evidencia · Modo Forense</p></div></div>
+  <div class="top-actions"><span class="pill safe"><i></i> READ ONLY</span><input id="globalSearch" placeholder="Buscar en todo el cockpit (repo, commit, archivo, evidencia...)"/><span class="key">Ctrl + K</span><button class="iconbtn" title="Notificaciones">♧</button><button class="avatar">YC</button></div>
+</header>
+<nav class="topnav" id="topnav">
+  <button data-view="Inicio">⌂ Inicio</button><button data-view="Repositorios">▤ Repositorios</button><button class="active" data-view="Genealogía">⌘ Genealogía</button><button data-view="Comparar">⇄ Comparar</button><button data-view="Candidatos">☆ Candidatos</button><button data-view="Evidencia">⬡ Evidencia</button><button data-view="Reportes">▣ Reportes</button><button data-view="Historia Completa">◷ Historia Completa</button><button data-view="Remotos">☁ Remotos</button><button data-view="Más">•••</button>
+</nav>
+<div class="toolbar"><div class="crumb">ARE / <b id="currentModule">Genealogía</b></div><div class="tools"><select id="repoSelect" aria-label="Repositorio"><option value="sicl-core-arki-authority">sicl-core-arki-authority</option><option value="sicl-core-copilot-cp00-06">sicl-core-copilot-cp00-06</option><option value="sicl-core-origin-baseline">sicl-core-origin-baseline</option><option value="sicl-core-ucg-clean-pr">sicl-core-ucg-clean-pr</option><option value="sicl-core-ucg-r2-clean">sicl-core-ucg-r2-clean</option></select><select id="branchSelect"><option>main</option><option>release/v0.9</option><option>feature/arki-auth</option><option>fix/ucg-r2</option></select><button class="btn" id="refreshBtn">⟳ Actualizar UI</button><button class="btn" id="fullScreenBtn">⛶</button></div></div>
+<div class="workspace">
+  <aside class="left-panel panel">
+    <div class="panel-heading"><span>◈ EXPLORADOR DE REPOSITORIOS</span><button class="mini" id="collapseLeft">−</button></div>
+    <div class="left-content">
+      <div class="searchrow"><input id="repoSearch" placeholder="Buscar repositorio..."><button class="btn square" id="filterBtn">⚑</button></div>
+      <div class="repo-actions"><button class="btn primary" id="addRepoBtn">＋ Incorporar</button><button class="btn" id="inventoryBtn" title="Importar inventario JSON o snapshot Git TXT">☷ Importar datos</button><button class="btn square" id="reloadBtn">⟳</button></div>
+      <div id="repoList" class="repo-list"></div>
+      <section class="branches-box"><div class="subhead">⑂ Ramas del repositorio <button class="mini fold" data-fold="branchList">⌃</button></div><div class="branch-repo-label" id="branchRepoLabel">Repositorio: —</div><input id="branchSearch" placeholder="⌕ Buscar rama..."><div id="branchList" class="branch-list"></div></section>
+      <section class="filters-box"><div class="subhead">Filtros de inventario <button class="mini fold" data-fold="filterContent">⌃</button></div><div id="filterContent"><label><input type="checkbox" checked> Repositorios locales</label><label><input type="checkbox" checked> Worktrees</label><label><input type="checkbox" checked> Ramas activas</label><label><input type="checkbox"> Incluir archivados</label></div></section>
+    </div>
+  </aside>
+  <main class="center-panel panel">
+    <section class="center-header"><div><span class="eyebrow">WORKSPACE FORENSE</span><h2 id="centerTitle">Genealogía — Árbol de ramas</h2><p id="centerSubtitle">Explora la relación entre ramas, commits, tags y puntos de convergencia.</p></div><div class="view-controls"><select id="graphView"><option>Vista: Grafo</option><option>Vista: Timeline</option><option>Vista: Lista</option></select><select id="modeSelect"><option>Modo: Investigación</option><option>Modo: Comparación</option><option>Modo: Evidencia</option></select></div></section>
+    <div class="graph-tools"><button class="btn square" id="graphSearchBtn">⌕</button><button class="btn square" id="zoomIn">＋</button><button class="btn square" id="zoomOut">－</button><span id="zoomValue">100%</span><label class="range-label">Rango histórico <input id="historyRange" type="range" min="10" max="100" value="100"></label><span class="date-controls">◷ <input type="date" aria-label="Desde"><input type="date" aria-label="Hasta"></span><div class="event-toggles"><label><input type="checkbox" checked data-event="commits"> Commits</label><label><input type="checkbox" checked data-event="merges"> Merge</label><label><input type="checkbox" checked data-event="tags"> Tags</label></div></div>
+    <div class="graph-wrap" id="graphWrap"><div class="branch-legend" id="branchLegend"></div><svg id="branchGraph" viewBox="0 0 900 360" preserveAspectRatio="xMidYMid meet" aria-label="Grafo de ramas y commits"></svg><div class="graph-caption"><span>⟵ Más antiguo</span><span>Tiempo / historial</span><span>Más reciente ⟶</span></div></div>
+    <div class="data-tabs" id="dataTabs"><button class="active" data-table="commits">☷ Lista de commits</button><button data-table="files">▱ Archivos afectados</button><button data-table="stats">▥ Estadísticas</button><button data-table="divergence">⑂ Divergencia</button><button data-table="convergence">⇄ Convergencia</button></div>
+    <section class="commit-table-wrap"><div class="table-toolbar"><input id="commitSearch" placeholder="Buscar commit, mensaje, autor o hash..."><span id="tableStatus">Vista de commits de ejemplo · Sin conexión al inventario</span></div><table id="commitTable"><thead><tr><th><input type="checkbox" id="selectAll"></th><th>Commit</th><th>Mensaje (resumen)</th><th>Autor</th><th>Antigüedad</th><th>Rama(s)</th><th>Tags</th><th>Estado</th></tr></thead><tbody></tbody></table><div class="pagination"><span id="pageInfo">Mostrando 1–7</span><div><button class="btn square" id="prevPage">‹</button><button class="btn square currentPage">1</button><button class="btn square" id="nextPage">›</button></div><label>Filas <select id="rowsSelect"><option>7</option><option>10</option><option>20</option></select></label></div></section>
+  </main>
+  <aside class="right-panel panel"><div class="panel-heading"><span>◈ INSPECTOR DE COMMIT</span><span class="readonly-tag">SOLO LECTURA</span></div><div class="inspector-tabs"><button class="active" data-inspect="detail">DETALLE</button><button data-inspect="diff">DIFERENCIAS</button><button data-inspect="evidence">EVIDENCIA</button></div><div id="inspectorContent" class="inspector-content"></div></aside>
+</div>
+<footer class="statusbar"><div class="status-read">▣ READ ONLY</div><span>Modo forense — Sin modificaciones en repositorios</span><div class="coverage"><span class="ring">◉</span><span>Cobertura del inventario: <b id="coverage">—%</b><div class="progress"><i></i></div></span></div><div class="status-metrics"><span>Repos: <b id="repoCount">0</b></span><span>Refs: <b id="realRefsCount">0</b></span><span>Commits: <b id="realCommitsCount">—</b></span></div><div class="debt-warning">⚠ CERO DEUDA — No Evidence = No Green</div></footer>
+<div class="modal hidden" id="modal"><div class="modal-card"><button class="close" id="closeModal">×</button><h3 id="modalTitle">Panel</h3><div id="modalBody"></div></div></div><div id="toast" class="toast"></div>
+<script src="app.js?v=V4.10-GENEALOGY"></script>
+</body></html>
