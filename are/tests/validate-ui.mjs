@@ -25,4 +25,14 @@ assert.match(js, /areThemeLineageBtn.*renderAreLineage/, 'lineage control is wir
 assert.match(html, /id="areThemeLineageBtn"/, 'lineage button exists');
 assert.match(html, /id="areThemeLineage"/, 'lineage panel exists');
 
+assert.match(js, /function areBuildLineage\\(/, 'lineage grouping exists');
+assert.match(js, /function renderAreLineage\\(/, 'lineage report renderer exists');
+assert.match(js, /function exportAreLineageCsv\\(/, 'lineage export exists');
+assert.match(js, /areThemeLineageBtn.*renderAreLineage/, 'lineage button is wired');
+assert.match(html, /id="areThemeLineageBtn"/, 'lineage button exists');
+assert.match(html, /id="areThemeLineage"/, 'lineage report panel exists');
+assert.match(js, /DIVERGENCE/, 'divergence classification exists');
+assert.match(js, /IDENTICAL_SHA/, 'identical-hash classification exists');
+assert.match(js, /MISSING_SHA/, 'missing-hash classification exists');
+
 console.log('ARE UI structural checks passed.');
