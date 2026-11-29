@@ -169,7 +169,7 @@ function exportAreComparisonCsv(){
  const {divergences,duplicates}=areBuildComparison(),rows=[['finding_type','group_key','source_id','path','blob_sha','review_status']];
  divergences.forEach(([path,items])=>items.forEach(c=>rows.push(['path_divergence',path,c.source_id||'',areNormalizePath(c.path),c.blob_sha||'',c.review_status||'candidate'])));
  duplicates.forEach(([sha,items])=>items.forEach(c=>rows.push(['shared_sha',sha,c.source_id||'',areNormalizePath(c.path),sha,c.review_status||'candidate'])));
- const csv=rows.map(row=>row.map(v=>{const s=String(v??'');return /[",\\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;}).join(',')).join('\\n');
+ const csv=rows.map(row=>row.map(v=>{const s=String(v??'');return (s.includes(',')||s.includes('"')||s.includes(String.fromCharCode(10)))?'"'+s.replace(/"/g,'""')+'"':s;}).join(',')).join(String.fromCharCode(10));
  const blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ARE-SOURCE-COMPARISON-REPORT.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 // Export button is rendered inside comparison panel; its inline handler survives panel refresh.
