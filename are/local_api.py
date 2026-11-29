@@ -48,7 +48,7 @@ def discover(roots,max_depth=5,max_repos=500):
     for r in sorted(found.values(),key=lambda x:str(x).lower()):
         try:
             refs=git(r,"for-each-ref","--format=%(refname)%00%(objectname)%00%(objecttype)").splitlines()
-            out.append({"name":r.name,"path":str(r),"branch":git(r,"branch","--show-current") or "(detached HEAD)","head":git(r,"rev-parse","HEAD"),"refs_count":sum(1 for x in refs if "\\x00" in x),"status":"discovered"})
+            out.append({"name":r.name,"path":str(r),"branch":git(r,"branch","--show-current") or "(detached HEAD)","head":git(r,"rev-parse","HEAD"),"refs_count":sum(1 for x in refs if "\x00" in x),"status":"discovered"})
         except Exception as e: out.append({"name":r.name,"path":str(r),"status":"error","error":str(e)})
     return out
 
@@ -58,18 +58,18 @@ def load_repo(path):
     refs_raw=git(r,"for-each-ref","--format=%(refname)%00%(objectname)%00%(objecttype)%00%(subject)","refs/heads","refs/remotes","refs/tags")
     refs=[]
     for line in refs_raw.splitlines():
-        f=line.split("\\x00",3)
+        f=line.split("\x00",3)
         if len(f)>=3: refs.append({"name":f[0],"sha":f[1],"type":f[2],"subject":f[3] if len(f)>3 else ""})
     branches_raw=git(r,"for-each-ref","--format=%(refname:short)%00%(objectname)%00%(subject)","refs/heads")
     branches=[]
     for line in branches_raw.splitlines():
-        f=line.split("\\x00",2)
+        f=line.split("\x00",2)
         if len(f)>=2: branches.append({"name":f[0],"sha":f[1],"subject":f[2] if len(f)>2 else ""})
     tags=git(r,"tag","--list").splitlines()
     log=git(r,"log","--all","--date=iso-strict","--format=%H%x00%P%x00%aI%x00%an%x00%s","-n","100").splitlines()
     commits=[]
     for line in log:
-        f=line.split("\\x00",4)
+        f=line.split("\x00",4)
         if len(f)>=5: commits.append({"sha":f[0],"parents":f[1].split(),"date":f[2],"author":f[3],"subject":f[4]})
     remotes=[]; seen=set()
     for line in git(r,"remote","-v").splitlines():
