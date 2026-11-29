@@ -16,8 +16,8 @@
 
 | ID | Ruta | Existe | Tipo | Entrada superior | Conteo de archivos en adquisición | Git branch | Git HEAD |
 |---|---|---|---|---:|---|---|
-| SRC-02 | `/home/arki/ARKI/0-Copia/MiLukita/sicl-core` | Sí | directorio, no symlink | `.git` | `main` | No resuelto |
-| SRC-06 | `/home/arki/ARKI/_BASURA_2026-10-27/RESCATE_NODE_MODULES/MiLukita/sicl-core` | Sí | directorio, no symlink | `.git` | `main` | No resuelto |
+| SRC-02 | `/home/arki/ARKI/0-Copia/MiLukita/sicl-core` | Sí | directorio, no symlink | `.git` | 0 | `main` | No resuelto |
+| SRC-06 | `/home/arki/ARKI/_BASURA_2026-10-27/RESCATE_NODE_MODULES/MiLukita/sicl-core` | Sí | directorio, no symlink | `.git` | 0 | `main` | No resuelto |
 
 Ambos reportan cero archivos de trabajo adquiridos, cero subdirectorios/archivos contados por el diagnóstico y cero errores de permisos. El único elemento visible en la raíz es `.git`.
 
