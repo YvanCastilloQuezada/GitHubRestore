@@ -56,24 +56,21 @@ def bundle_analyze(bundle, output_dir):
         tags = {r:s for r,s in refs.items() if r.startswith("refs/tags/")}
         commits = {}
         branch_exclusive = {}
+        ancestry_sets = {}
         for ref, sha in sorted(heads.items()):
-            log = run_git(mirror, "rev-list", "--count", ref)
-            all_ancestors = set(run_git(mirror, "rev-list", ref).splitlines())
-            other_heads = [o for k,o in heads.items() if k != ref]
-            other_ancestors = set()
-            for other in other_heads:
-                other_ancestors.update(run_git(mirror, "rev-list", other).splitlines())
-            exclusive = sorted(all_ancestors-other_ancestors)
-            branch_exclusive[ref] = exclusive
-            for commit in all_ancestors:
+            ancestry_sets[ref] = set(run_git(mirror, "rev-list", ref).splitlines())
+        for ref, ancestors in ancestry_sets.items():
+            other_ancestors = set().union(*(s for k,s in ancestry_sets.items() if k != ref)) if len(ancestry_sets)>1 else set()
+            branch_exclusive[ref] = sorted(ancestors-other_ancestors)
+            for commit in ancestors:
                 if commit in commits: continue
                 meta = run_git(mirror, "show", "-s", "--format=%H%x00%P%x00%aI%x00%an%x00%s", commit)
-                fields = meta.split("\x00")
+                fields = meta.split("\\x00")
                 if len(fields) < 5: continue
                 changed = run_git(mirror, "diff-tree", "--no-commit-id", "--name-only", "-r", commit).splitlines()
                 test_files = [f for f in changed if is_test_path(f)]
                 src_files = [f for f in changed if not is_test_path(f)]
-                cochange = [{"source_file": s, "test_files_same_commit": [t for t in test_files]} for s in src_files]
+                cochange = [{"source_file": s, "test_files_same_commit": test_files} for s in src_files]
                 themes = sorted(set(t for f in changed for t in theme_for_path(f)))
                 commits[commit] = {"sha": fields[0], "parents": fields[1].split() if fields[1] else [],
                   "date": fields[2], "author": fields[3], "subject": fields[4],
@@ -82,14 +79,12 @@ def bundle_analyze(bundle, output_dir):
         ancestry = []
         head_list = sorted(heads.items())
         for i,(a,sa) in enumerate(head_list):
+            set_a=ancestry_sets[a]
             for b,sb in head_list[i+1:]:
-                if sa == sb:
-                    ancestry.append({"ref_a":a,"ref_b":b,"relation":"same_tip"})
-                    continue
-                p1=subprocess.run(["git","merge-base","--is-ancestor",sa,sb],cwd=mirror,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-                p2=subprocess.run(["git","merge-base","--is-ancestor",sb,sa],cwd=mirror,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-                if p1.returncode==0: relation="a_ancestor_of_b"
-                elif p2.returncode==0: relation="b_ancestor_of_a"
+                set_b=ancestry_sets[b]
+                if sa == sb: relation="same_tip"
+                elif set_a <= set_b: relation="a_ancestor_of_b"
+                elif set_b <= set_a: relation="b_ancestor_of_a"
                 else: relation="diverged_or_unrelated"
                 ancestry.append({"ref_a":a,"ref_b":b,"relation":relation})
         unique_counts={ref:len(sha_list) for ref,sha_list in branch_exclusive.items()}
