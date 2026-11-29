@@ -27,3 +27,7 @@
 5. Review candidates; change status as needed.
 6. Export review CSV to preserve local review decisions.
 
+
+
+## Clarificación UI V4.11.3
+El botón de exportación se denomina **Exportar revisión CSV**: exporta todo el conjunto importado con sus estados de revisión, no solo la categoría actualmente abierta.
