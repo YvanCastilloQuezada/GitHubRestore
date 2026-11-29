@@ -8,6 +8,8 @@ try{
  const errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  await page.goto(pathToFileURL(resolve('are/ui/v4/index.html')).href);
+ // Theme grid is intentionally hidden until its navigation sector is opened.
+ await page.locator('#topnav button[data-view="ARE Temas"]').click();
  await page.waitForSelector('#areThemeGrid .are-theme-card');
  if(await page.locator('#areThemeGrid .are-theme-card').count()!==10)throw new Error('Expected ten thematic cards');
  await page.locator('#areThemeLineageBtn').click();
