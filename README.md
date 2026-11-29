@@ -32,3 +32,19 @@ python3 -m unittest discover -s tests -v
 ```
 
 No third-party dependencies required.
+
+
+## Local repository selection API (F1.23)
+
+The UI still contains legacy demo data; do not treat it as repository evidence. A read-only local service is available to discover and load real repositories from explicitly configured roots:
+
+```bash
+python3 -m are.local_api --roots /path/to/repositories --ui are/ui/v4 --host 127.0.0.1 --port 8765
+```
+
+Open `http://127.0.0.1:8765`. API endpoints:
+- `GET /api/health`: service status.
+- `GET /api/discover`: discover repositories under configured roots (or pass repeated `root` query parameters).
+- `POST /api/load`: load metadata for a previously discovered repository path. Request body: `{"path":"/absolute/repo/path"}
+
+Loaded metadata is local-only: refs, branch/tag names, HEAD, total commit count and a 100-commit sample. No fetch/pull, checkout, merge, or write to scanned repositories. Remote URLs are redacted. Remote freshness is explicitly unknown/local refs only. F1.23 does not yet connect the V4 panels to this API; that is the next UI integration gate.
