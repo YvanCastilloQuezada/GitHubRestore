@@ -23,3 +23,7 @@ The browser view can export a lineage CSV for offline analysis. Review choices r
 
 ## GitHub Actions validation
 The workflow runs JavaScript syntax validation and static structural checks on pull requests and pushes to this working branch. It does not execute a browser, test the DOM interactively, verify CSV behavior end-to-end, access server copies, or provide cryptographic source authentication. Green CI is limited to these checks.
+
+## Running checks from GitHub
+
+The `ARE V4 UI validation` workflow runs automatically on pushes to `are/v4.11-thematic-hub` (when ARE UI/test files change) and on pull requests targeting `main`. It executes `node --check are/ui/v4/app.js` and the static structural smoke test `node are/tests/validate-ui.mjs` on Ubuntu with Node 24. In GitHub, open the repository's **Actions** tab, select the workflow run, and inspect each step. A green run means syntax and structural assertions passed only; it is not browser behavior validation. For the first CI run, inspect the Actions result before treating it as evidence.
