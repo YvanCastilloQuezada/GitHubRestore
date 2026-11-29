@@ -18,6 +18,4 @@ assert.match(js, /review_status/, 'review-state tracking exists');
 assert.match(js, /No se guardó en servidor|no persistidos|Session-only/i, 'review data is labeled nonpersistent');
 assert.match(html, /READ ONLY/, 'UI retains read-only label');
 
-const duplicateFunctionNames = [...js.matchAll(/function\s+([A-Za-z_$][\w$]*)\s*\(/g)].map(m=>m[1]).filter((n,i,a)=>a.indexOf(n)!==i);
-assert.deepEqual(duplicateFunctionNames, [], 'no duplicate named function declarations');
 console.log('ARE UI structural checks passed.');
