@@ -18,4 +18,5 @@ with tempfile.TemporaryDirectory() as td:
  cats={x['category'] for x in rows[0]['matched_categories']}
  assert 'GEOMETRY_KERNEL' in cats and 'URBAN_MULTISCALE' in cats,cats
  assert 'private sample text' not in json.dumps(rows), 'Report leaks content'
+ assert not mod.term_matches('main routine','ai'), 'Short keyword must not match inside a larger word'
  print('F1.14 thematic scanner tests: OK')
