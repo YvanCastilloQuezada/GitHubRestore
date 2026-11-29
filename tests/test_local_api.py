@@ -1,5 +1,6 @@
-import tempfile,subprocess,unittest
+import tempfile,subprocess,unittest,sys
 from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'are'))
 import local_api as api
 def git(p,*args):
  return subprocess.run(['git','-C',str(p),*args],check=True,capture_output=True,text=True).stdout.strip()
