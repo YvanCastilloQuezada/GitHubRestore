@@ -174,7 +174,7 @@ function exportAreComparisonCsv(){
 }
 // Export button is rendered inside comparison panel; its inline handler survives panel refresh.
 
-function exportAreCandidates(){const data=areCandidates,header=ARE_CSV_FIELDS;const lines=[header.join(',')].concat(data.map(r=>header.map(k=>{let v=String(r[k]||'').replace(/"/g,'""');return /[",\n]/.test(v)?'"'+v+'"':v;}).join(',')));const blob=new Blob([lines.join('\n')],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ARE-F1.6-CANDIDATES-REVIEW.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+function exportAreCandidates(){const data=areCandidates,header=ARE_CSV_FIELDS;const lines=[header.join(',')].concat(data.map(r=>header.map(k=>{let v=String(r[k]||'').replace(/"/g,'""');return (v.includes(',')||v.includes('"')||v.includes(String.fromCharCode(10)))?'"'+v+'"':v;}).join(',')));const blob=new Blob([lines.join(String.fromCharCode(10))],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ARE-F1.6-CANDIDATES-REVIEW.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 $('areThemeImportBtn')?.addEventListener('click',()=>$('areThemeCsvFile')?.click());
 $('areThemeCsvFile')?.addEventListener('change',e=>{const f=e.target.files?.[0];if(f)importAreCsvFile(f);e.target.value='';});
 $('areThemeExportBtn')?.addEventListener('click',exportAreCandidates);
