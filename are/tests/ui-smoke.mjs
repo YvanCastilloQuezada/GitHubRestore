@@ -21,10 +21,12 @@ try{
  'GEOMETRY_KERNEL,SRC-03,/c,github,src/kernel.py,geom,tracked,'+sha1+',ok,candidate\n'+
  'ARCHITECTURE_DESIGN,SRC-04,/d,local,"src/design,core.py",design,tracked,'+sha3+',ok,candidate\n'+
  'BIM_DIGITAL_TWIN,SRC-05,/e,local,src/twin.ifc,twin,tracked,,ok,candidate\n'+
- 'BIM_DIGITAL_TWIN,SRC-06,/f,github,src/twin.ifc,twin,tracked,,ok,candidate\n';
+ 'BIM_DIGITAL_TWIN,SRC-06,/f,github,src/twin.ifc,twin,tracked,,ok,candidate\n'+
+ 'ARCHITECTURE_DESIGN,SRC-07,/g,local,src/shared.py,shared,tracked,'+sha1+',ok,candidate\n'+
+ 'ARCHITECTURE_DESIGN,SRC-08,/h,github,src/shared.py,shared,tracked,'+sha1+',ok,candidate\n';
  const upload=async(name,content)=>{await page.locator('#areThemeImportBtn').click();await page.locator('#areThemeCsvFile').setInputFiles({name,mimeType:'text/csv',buffer:Buffer.from(content)});};
  await upload('synthetic.csv',csv);
- await page.waitForFunction(()=>document.querySelector('#areThemeImportStatus')?.textContent?.includes('6 registros'));
+ await page.waitForFunction(()=>document.querySelector('#areThemeImportStatus')?.textContent?.includes('8 registros'));
  await page.locator('#areThemeCompareBtn').click();
  const comparison=await page.locator('#areThemeComparison').innerText();
  if(!comparison.includes('1 rutas divergentes'))throw new Error('Expected exactly one divergent path');
