@@ -172,6 +172,41 @@ function exportAreComparisonCsv(){
  const csv=rows.map(row=>row.map(v=>{const s=String(v??'');return (s.includes(',')||s.includes('"')||s.includes(String.fromCharCode(10)))?'"'+s.replace(/"/g,'""')+'"':s;}).join(',')).join(String.fromCharCode(10));
  const blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ARE-SOURCE-COMPARISON-REPORT.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
+
+// ARE F1.7 — path-based module lineage. Data-derived; no canonical winner selection.
+function areBuildLineage(){
+ const groups=new Map();
+ areCandidates.forEach(c=>{
+  const path=areNormalizePath(c.path);if(!path)return;
+  if(!groups.has(path))groups.set(path,[]);
+  groups.get(path).push(c);
+ });
+ return [...groups.entries()].map(([path,items])=>{
+  const sources=[...new Set(items.map(c=>String(c.source_id||'Unknown')))];
+  const shas=[...new Set(items.map(c=>String(c.blob_sha||'').trim()).filter(Boolean))];
+  const missing=items.filter(c=>!String(c.blob_sha||'').trim()).length;
+  const status=shas.length>1&&sources.length>1?'DIVERGENCE':shas.length===1&&sources.length>1?'IDENTICAL_SHA':missing?'MISSING_SHA':'SINGLE_SOURCE';
+  const review=[...new Set(items.map(c=>c.review_status||'candidate'))].join('|');
+  return {path,items,sources,shas,missing,status,review};
+ }).sort((a,b)=>({DIVERGENCE:0,IDENTICAL_SHA:1,MISSING_SHA:2,SINGLE_SOURCE:3}[a.status]-({DIVERGENCE:0,IDENTICAL_SHA:1,MISSING_SHA:2,SINGLE_SOURCE:3}[b.status])||a.path.localeCompare(b.path));
+}
+function renderAreLineage(){
+ const panel=$('areThemeLineage'),out=$('areLineageReport');if(!panel||!out)return;
+ panel.hidden=false;
+ if(!areCandidates.length){out.innerHTML='<p>Importa CSV F1.6. No hay registros para formar genealogías.</p>';return;}
+ const groups=areBuildLineage(),counts={DIVERGENCE:0,IDENTICAL_SHA:0,MISSING_SHA:0,SINGLE_SOURCE:0};
+ groups.forEach(g=>counts[g.status]++);
+ out.innerHTML='<p><strong>'+groups.length+'</strong> rutas · <strong>'+counts.DIVERGENCE+'</strong> divergentes · <strong>'+counts.IDENTICAL_SHA+'</strong> con SHA compartido · <strong>'+counts.MISSING_SHA+'</strong> con SHA faltante · <strong>'+counts.SINGLE_SOURCE+'</strong> sin comparación interfuente</p><table class="are-theme-candidate-table"><thead><tr><th>Ruta normalizada / fuentes</th><th>SHA distintos</th><th>Estado</th><th>Registros / revisión</th></tr></thead><tbody>'+groups.map(g=>'<tr><td><span class="mono">'+esc(g.path)+'</span><br>'+g.sources.map(esc).join(', ')+'</td><td>'+g.shas.length+' hashes'+(g.missing?' · '+g.missing+' sin SHA':'')+'<br>'+g.shas.map(s=>'<span class="mono">'+esc(s)+'</span>').join('<br>')+'</td><td><strong>'+g.status+'</strong></td><td>'+g.items.length+' registros<br>'+esc(g.review)+'</td></tr>').join('')+'</tbody></table><p><strong>Regla:</strong> no se elige automáticamente un ganador. Las rutas y hashes agrupados son indicios de genealogía, no autenticación ni cronología.</p>';
+}
+function exportAreLineageCsv(){
+ if(!areCandidates.length){toast('Importa CSV F1.6 antes de exportar genealogía.');return;}
+ const rows=[['path','source_id','blob_sha','lineage_status','review_status','missing_sha']];
+ areBuildLineage().forEach(g=>g.items.forEach(c=>rows.push([g.path,c.source_id||'',c.blob_sha||'',g.status,c.review_status||'candidate',g.missing?'yes':'no'])));
+ const csv=rows.map(row=>row.map(v=>{const s=String(v??'');return (s.includes(',')||s.includes('"')||s.includes(String.fromCharCode(10)))?'"'+s.replace(/"/g,'""')+'"':s;}).join(',')).join(String.fromCharCode(10));
+ const blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ARE-MODULE-LINEAGE.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+$('areLineageExportBtn')?.addEventListener('click',exportAreLineageCsv);
+
 // Export button is rendered inside comparison panel; its inline handler survives panel refresh.
 
 function exportAreCandidates(){const data=areCandidates,header=ARE_CSV_FIELDS;const lines=[header.join(',')].concat(data.map(r=>header.map(k=>{let v=String(r[k]||'').replace(/"/g,'""');return (v.includes(',')||v.includes('"')||v.includes(String.fromCharCode(10)))?'"'+v+'"':v;}).join(',')));const blob=new Blob([lines.join(String.fromCharCode(10))],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ARE-F1.6-CANDIDATES-REVIEW.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
