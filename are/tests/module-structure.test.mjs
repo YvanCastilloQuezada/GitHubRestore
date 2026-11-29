@@ -19,5 +19,5 @@ const mods=assigned.filter(x=>x.source_id==='SRC-A');
 const graph=buildDependencyGraph(mods,{'repo/src/main.js':"import './util.js';",'repo/src/util.js':''});
 assert.equal(graph.edges.length,0,'intra-module imports are not module dependency edges');
 assert.equal(graph.cycles.length,0,'intra-module imports must not create module cycles');
-assert.equal(graph.unresolved.length,0);
+assert.equal(graph.unresolved.length,0,'resolved intra-module imports are not unresolved');
 console.log('F1.11 module structure tests: OK');
