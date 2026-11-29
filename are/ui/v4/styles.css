@@ -13,3 +13,10 @@
 /* V4.10: compact, bounded branch legend */
 .branch-legend{max-width:280px;max-height:190px;overflow:auto;opacity:.94;box-shadow:0 5px 18px #0005}
 .branch-legend .legend-row{font-size:10px;line-height:1.15;white-space:nowrap}
+
+
+/* ARE thematic review and comparison tables */
+.are-theme-candidate-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;}
+.are-theme-candidate-table th,.are-theme-candidate-table td{padding:7px 8px;border-bottom:1px solid var(--border,#39404b);text-align:left;vertical-align:top;overflow-wrap:anywhere;}
+.are-theme-candidate-table th{position:sticky;top:0;background:var(--panel,#18202a);z-index:1;font-weight:600;}
+.are-theme-candidate-table .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;}
