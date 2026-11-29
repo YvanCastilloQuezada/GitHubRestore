@@ -36,11 +36,22 @@ export function extractImportTargets(text='') {
 }
 export function buildDependencyGraph(modules=[], sourceTexts={}) {
   const ids=new Set(modules.map(m=>m.module_id)), edges=[], unresolved=[];
+  const byFile=new Map(modules.map(m=>[normalizeModulePath(m.path),m.module_id]));
+  function resolve(importer,target){
+    if(!target.startsWith('.'))return null;
+    const base=normalizeModulePath(importer).split('/');
+    base.pop();
+    for(const part of target.replace(/\\/g,'/').split('/')){if(!part==='.'||part==='')continue;if(part==='..')base.pop();else base.push(part);}
+    const raw=base.join('/');
+    const variants=[raw,raw+'.js',raw+'.mjs',raw+'.ts, raw+'.jsx',raw+'.tsx',raw+'/index.js',raw+'/index.ts'];
+    for(const v of variants){if(byFile.has(v))return byFile.get(v);}
+    return null;
+  }
   for(const m of modules){const text=sourceTexts[m.path];if(typeof text!=='string')continue;
     for(const target of extractImportTargets(text)){
-      const matches=[...ids].filter(id=>id.endsWith('::'+target)||id.endsWith('::'+target.replace(/^\.\//,'')));
-      if(matches.length===1)edges.push({from:m.module_id,to:matches[0],target,confidence:'HEURISTIC'});
-      else unresolved.push({from:m.module_id,target,reason:matches.length?'AMBIGUOUS':'UNRESOLVED'});
+      const resolved=resolve(m.path,target);
+      if(resolved)edges.push({from:m.module_id,to:resolved,target,confidence:'HEURISTIC'});
+      else unresolved.push({from:m.module_id,target,reason:'UNRESOLVED'});
     }
   }
   const adj=new Map();for(const id of ids)adj.set(id,[]);for(const e of edges)adj.get(e.from)?.push(e.to);
