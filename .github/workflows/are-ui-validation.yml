@@ -12,6 +12,8 @@ on:
     paths:
       - 'are/ui/v4/**'
       - 'are/tests/**'
+      - 'are/analysis/**'
+      - 'are/acquisition/**'
       - '.github/workflows/are-ui-validation.yml'
 jobs:
   validate:
@@ -21,6 +23,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Python acquisition syntax
+        run: python3 -m py_compile are/acquisition/are-source-acquire.py
+      - name: Validate roots JSON
+        run: python3 -m json.tool are/acquisition/roots-example.json > /dev/null
       - name: Module structure tests
         run: node are/tests/module-structure.test.mjs
       - name: JavaScript syntax
