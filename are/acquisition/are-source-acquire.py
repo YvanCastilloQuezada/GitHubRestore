@@ -30,8 +30,9 @@ def main():
     roots=json.loads(Path(args.roots).read_text(encoding='utf-8'))
     out=Path(args.out).resolve(); out.mkdir(parents=True,exist_ok=False)
     payload=out/'files'; payload.mkdir()
-    rows=[]; errors=[]; total=0; count=0
+    rows=[]; errors=[]; total=0; count=0; stop_scan=False
     for source in roots:
+        if stop_scan: break
         sid=source.get('source_id'); root=Path(source.get('path','')).expanduser().resolve()
         if not sid or not root.is_dir():
             errors.append({'source_id':sid,'root':str(root),'error':'MISSING_ROOT'}); continue
@@ -39,6 +40,7 @@ def main():
             currentp=Path(current)
             dirs[:]=sorted(d for d in dirs if d not in SKIP_DIRS and not (currentp/d).is_symlink())
             for name in sorted(files):
+                if stop_scan: break
                 p=currentp/name
                 try:
                     if p.is_symlink() or not p.is_file(): continue
@@ -46,7 +48,9 @@ def main():
                     size=p.stat().st_size
                     if size>MAX_FILE: rows.append({'source_id':sid,'path':rel,'status':'SKIPPED_SIZE','bytes':size}); continue
                     if count>=MAX_FILES or total+size>MAX_TOTAL:
-                        errors.append({'source_id':sid,'path':rel,'error':'LIMIT_REACHED'}); break
+                        errors.append({'source_id':sid,'path':rel,'error':'LIMIT_REACHED'})
+                        stop_scan=True
+                        break
                     b=p.read_bytes()
                     if is_secret(p,b):
                         rows.append({'source_id':sid,'path':rel,'status':'SKIPPED_SECRET_HEURISTIC','bytes':len(b)}); continue
