@@ -18,4 +18,11 @@ assert.match(js, /review_status/, 'review-state tracking exists');
 assert.match(js, /No se guardó en servidor|no persistidos|Session-only/i, 'review data is labeled nonpersistent');
 assert.match(html, /READ ONLY/, 'UI retains read-only label');
 
+assert.match(js, /function areBuildLineage\\(/, 'lineage grouping exists');
+assert.match(js, /function renderAreLineage\\(/, 'lineage panel render exists');
+assert.match(js, /function exportAreLineageCsv\\(/, 'lineage CSV export exists');
+assert.match(js, /areThemeLineageBtn.*renderAreLineage/, 'lineage control is wired');
+assert.match(html, /id="areThemeLineageBtn"/, 'lineage button exists');
+assert.match(html, /id="areThemeLineage"/, 'lineage panel exists');
+
 console.log('ARE UI structural checks passed.');
