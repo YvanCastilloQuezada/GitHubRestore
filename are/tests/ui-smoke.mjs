@@ -38,7 +38,9 @@ try{
   ['wrong-column-count.csv',header+'GEOMETRY_KERNEL,SRC-01,/a,local,src/a.py,geom\n','columnas; se esperaban'],
   ['unknown-category.csv',header+'NO_SUCH_CATEGORY,SRC-01,/a,local,src/a.py,geom,tracked,'+sha1+',ok,candidate\n','categoría desconocida'],
   ['invalid-sha.csv',header+'GEOMETRY_KERNEL,SRC-01,/a,local,src/a.py,geom,tracked,not-a-hash,ok,candidate\n','blob_sha debe ser'],
-  ['unclosed-quote.csv',header+'GEOMETRY_KERNEL,SRC-01,/a,local,"unterminated path,geom,tracked,'+sha1+',ok,candidate\n','comilla abierta sin cierre']
+  ['unclosed-quote.csv',header+'GEOMETRY_KERNEL,SRC-01,/a,local,"unterminated path,geom,tracked,'+sha1+',ok,candidate\n','comilla abierta sin cierre'],
+  ['duplicate-record.csv',header+'GEOMETRY_KERNEL,SRC-01,/a,local,src/a.py,geom,tracked,'+sha1+',ok,candidate\nGEOMETRY_KERNEL,SRC-01,/a,local,src/a.py,geom,tracked,'+sha1+',ok,candidate\n','registro duplicado'],
+  ['same-source-conflict.csv',header+'GEOMETRY_KERNEL,SRC-01,/a,local,src/a.py,geom,tracked,'+sha1+',ok,candidate\nGEOMETRY_KERNEL,SRC-01,/a,local,src/a.py,geom,tracked,'+sha2+',ok,candidate\n','conflicto dentro de fuente']
  ];
  for(const [name,content,expected] of defects){await upload(name,content);await page.waitForFunction(()=>document.querySelector('#areThemeImportStatus')?.textContent?.startsWith('Importación rechazada'));const status=await page.locator('#areThemeImportStatus').innerText();if(!status.includes(expected))throw new Error(name+' failed expected diagnostic: '+status);if(!status.includes('datos previos conservados'))throw new Error(name+' did not preserve valid prior dataset');}
  if(errors.length)throw new Error('Browser errors: '+errors.join('; '));
