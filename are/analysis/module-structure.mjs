@@ -41,7 +41,7 @@ export function buildDependencyGraph(modules=[], sourceTexts={}) {
     if(!target.startsWith('.'))return null;
     const base=normalizeModulePath(importer).split('/');
     base.pop();
-    for(const part of target.replace(/\\/g,'/').split('/')){if(!part==='.'||part==='')continue;if(part==='..')base.pop();else base.push(part);}
+    for(const part of target.replace(/\\/g,'/').split('/')){if(part==='.'||part==='')continue;if(part==='..')base.pop();else base.push(part);}
     const raw=base.join('/');
     const variants=[raw,raw+'.js',raw+'.mjs',raw+'.ts',raw+'.jsx',raw+'.tsx',raw+'/index.js',raw+'/index.ts'];
     for(const v of variants){if(byFile.has(v))return byFile.get(v);}
