@@ -5,6 +5,7 @@ on:
     paths:
       - 'are/ui/v4/**'
       - 'are/tests/**'
+      - 'are/analysis/**'
       - '.github/workflows/are-ui-validation.yml'
   push:
     branches: [are/v4.11-thematic-hub]
