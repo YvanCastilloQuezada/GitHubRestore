@@ -30,6 +30,10 @@ jobs:
         run: python3 -m json.tool are/acquisition/roots-example.json > /dev/null
       - name: Acquisition policy tests
         run: python3 are/tests/acquisition-policy.test.py
+      - name: Bundle auditor syntax
+        run: python3 -m py_compile are/acquisition/are-bundle-audit.py
+      - name: Bundle auditor tests
+        run: python3 are/tests/bundle-audit.test.py
       - name: Module structure tests
         run: node are/tests/module-structure.test.mjs
       - name: JavaScript syntax
