@@ -38,7 +38,7 @@ try{
  const header='category,source_id,source_root,repo_type,path,matched_terms,git_status,blob_sha,source_health,review_status\n';
  const defects=[
   ['missing-required-header.csv','category,source_id,path\nGEOMETRY_KERNEL,SRC-01,src/a.py\n','Faltan columnas obligatorias'],
-  ['duplicate-header.csv',header.replace('source_id,source_root','source_id,source_id'),'Cabeceras duplicadas'],
+  ['duplicate-header.csv',header.replace('source_id,source_root','source_id,source_id,source_root'),'Cabeceras duplicadas'],
   ['wrong-column-count.csv',header+'GEOMETRY_KERNEL,SRC-01,/a,local,src/a.py,geom\n','columnas; se esperaban'],
   ['unknown-category.csv',header+'NO_SUCH_CATEGORY,SRC-01,/a,local,src/a.py,geom,tracked,'+sha1+',ok,candidate\n','categoría desconocida'],
   ['invalid-sha.csv',header+'GEOMETRY_KERNEL,SRC-01,/a,local,src/a.py,geom,tracked,not-a-hash,ok,candidate\n','blob_sha debe ser'],
