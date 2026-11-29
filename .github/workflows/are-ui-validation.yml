@@ -28,6 +28,8 @@ jobs:
         run: python3 -m py_compile are/acquisition/are-source-acquire.py
       - name: Validate roots JSON
         run: python3 -m json.tool are/acquisition/roots-example.json > /dev/null
+      - name: Acquisition policy tests
+        run: python3 are/tests/acquisition-policy.test.py
       - name: Module structure tests
         run: node are/tests/module-structure.test.mjs
       - name: JavaScript syntax
