@@ -15,7 +15,7 @@ from pathlib import Path
 SKIP_DIRS={'.git','node_modules','.venv','venv','__pycache__','.next','dist','build','.cache'}
 SKIP_NAMES={'id_rsa','id_ed25519','authorized_keys','.env','.env.local','.env.production','.npmrc','.pypirc'}
 SECRET_PATTERNS=[
-    re.compile(r'(?i)(api[_-]?key|secret|token|password|passwd|private[_-]?key)\\s*[:=]\\s*[^\\s]{8,}'),
+    re.compile(r'(?i)(api[_-]?key|secret|token|password|passwd|private[_-]?key)\s*[:=]\s*[^\s]{8,}'),
     re.compile(r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----')
 ]
 MAX_FILE=2*1024*1024
@@ -72,7 +72,7 @@ def scan_sources(roots, payload):
                         rows.append({'source_id':sid,'path':rel,'status':'SKIPPED_SECRET_HEURISTIC','bytes':len(data)})
                         continue
                     digest=sha(data)
-                    key=hashlib.sha256((sid+'\\0'+rel).encode()).hexdigest()
+                    key=hashlib.sha256((sid+'\0'+rel).encode()).hexdigest()
                     target=payload/(key+'.bin')
                     target.write_bytes(data)
                     rows.append({'source_id':sid,'path':rel,'status':'ACQUIRED','bytes':len(data),'sha256':digest,'evidence_file':'files/'+target.name})
@@ -93,7 +93,7 @@ def build_bundle(roots, out):
         'max_total_bytes':MAX_TOTAL,'max_files':MAX_FILES,'secret_filter':'heuristic; not a guarantee'}}
     manifest_path=out/'manifest.json'
     manifest_path.write_text(json.dumps(manifest,indent=2,ensure_ascii=False),encoding='utf-8')
-    (out/'manifest.sha256').write_text(sha(manifest_path.read_bytes())+'  manifest.json\\n',encoding='utf-8')
+    (out/'manifest.sha256').write_text(sha(manifest_path.read_bytes())+'  manifest.json\n',encoding='utf-8')
     archive=out.with_suffix('.tar.gz')
     with tarfile.open(archive,'w:gz') as tar:
         tar.add(out,arcname=out.name)
