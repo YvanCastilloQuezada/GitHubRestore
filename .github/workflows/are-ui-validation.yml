@@ -1,4 +1,5 @@
 name: ARE V4 UI validation
+# F1.12 validation trigger: acquisition utility and CSS integrity
 on:
   pull_request:
     branches: [main]
