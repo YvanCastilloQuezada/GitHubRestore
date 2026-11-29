@@ -50,7 +50,7 @@ export function buildDependencyGraph(modules=[], sourceTexts={}) {
   for(const m of modules){const text=sourceTexts[m.path];if(typeof text!=='string')continue;
     for(const target of extractImportTargets(text)){
       const resolved=resolve(m.path,target);
-      if(resolved&&resolved!==m.module_id)edges.push({from:m.module_id,to:resolved,target,confidence:'HEURISTIC'});
+      if(resolved){if(resolved!==m.module_id)edges.push({from:m.module_id,to:resolved,target,confidence:'HEURISTIC'});}
       else unresolved.push({from:m.module_id,target,reason:'UNRESOLVED'});
     }
   }
