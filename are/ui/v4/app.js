@@ -234,7 +234,7 @@ function areBuildLineage(){
   const status=shas.length>1&&sources.length>1?'DIVERGENCE':shas.length===1&&sources.length>1?'IDENTICAL_SHA':missing?'MISSING_SHA':'SINGLE_SOURCE';
   const review=[...new Set(items.map(c=>c.review_status||'candidate'))].join('|');
   return {path,items,sources,shas,missing,status,review};
- }).sort((a,b)=>({DIVERGENCE:0,IDENTICAL_SHA:1,MISSING_SHA:2,SINGLE_SOURCE:3}[a.status]-({DIVERGENCE:0,IDENTICAL_SHA:1,MISSING_SHA:2,SINGLE_SOURCE:3}[b.status])||a.path.localeCompare(b.path));
+  }).sort((a,b)=>({DIVERGENCE:0,IDENTICAL_SHA:1,MISSING_SHA:2,SINGLE_SOURCE:3}[a.status])-({DIVERGENCE:0,IDENTICAL_SHA:1,MISSING_SHA:2,SINGLE_SOURCE:3}[b.status])||a.path.localeCompare(b.path));
 }
 function renderAreLineage(){
  const panel=$('areThemeLineage'),out=$('areLineageReport');if(!panel||!out)return;
