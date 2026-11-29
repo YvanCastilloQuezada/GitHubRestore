@@ -43,14 +43,14 @@ export function buildDependencyGraph(modules=[], sourceTexts={}) {
     base.pop();
     for(const part of target.replace(/\\/g,'/').split('/')){if(!part==='.'||part==='')continue;if(part==='..')base.pop();else base.push(part);}
     const raw=base.join('/');
-    const variants=[raw,raw+'.js',raw+'.mjs',raw+'.ts, raw+'.jsx',raw+'.tsx',raw+'/index.js',raw+'/index.ts'];
+    const variants=[raw,raw+'.js',raw+'.mjs',raw+'.ts',raw+'.jsx',raw+'.tsx',raw+'/index.js',raw+'/index.ts'];
     for(const v of variants){if(byFile.has(v))return byFile.get(v);}
     return null;
   }
   for(const m of modules){const text=sourceTexts[m.path];if(typeof text!=='string')continue;
     for(const target of extractImportTargets(text)){
       const resolved=resolve(m.path,target);
-      if(resolved)edges.push({from:m.module_id,to:resolved,target,confidence:'HEURISTIC'});
+      if(resolved&&resolved!==m.module_id)edges.push({from:m.module_id,to:resolved,target,confidence:'HEURISTIC'});
       else unresolved.push({from:m.module_id,target,reason:'UNRESOLVED'});
     }
   }
