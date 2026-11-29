@@ -163,6 +163,16 @@ function renderAreComparison(){
  panel.innerHTML='<div class="are-theme-detail-title">Comparación entre fuentes</div><p><strong>'+divergences.length+'</strong> rutas divergentes entre fuentes · <strong>'+duplicates.length+'</strong> SHA compartidos por fuentes diferentes.</p><h3>Conteo por fuente</h3><div>'+sourceSummary+'</div><h3>Estado de revisión</h3><div>'+reviewSummary+'</div><h3>Rutas divergentes (misma ruta normalizada, contenido distinto)</h3>'+(divergences.length?'<table class="are-theme-candidate-table"><thead><tr><th>Ruta</th><th>Fuente y SHA</th><th>Revisión</th></tr></thead><tbody>'+pathRows+'</tbody></table>':'<p>No se detectaron divergencias inter-fuente en el CSV.</p>')+'<h3>SHA compartidos entre fuentes (posibles duplicados exactos)</h3>'+(duplicates.length?'<table class="are-theme-candidate-table"><thead><tr><th>Blob SHA</th><th>Registros / procedencia</th></tr></thead><tbody>'+shaRows+'</tbody></table>':'<p>No hay grupos SHA compartidos entre fuentes.</p>')+'<p><strong>Alcance:</strong> igualdad literal de hashes suministrados y rutas normalizadas. No valida hashes ni equivalencia semántica; no toma decisiones automáticas de consolidación.</p>';
 }
 $('areThemeCompareBtn')?.addEventListener('click',renderAreComparison);
+function exportAreComparisonCsv(){
+ if(!areCandidates.length){toast('Primero importa el CSV F1.6.');return;}
+ const {divergences,duplicates}=areBuildComparison(),rows=[['finding_type','group_key','source_id','path','blob_sha','review_status']];
+ divergences.forEach(([path,items])=>items.forEach(c=>rows.push(['path_divergence',path,c.source_id||'',areNormalizePath(c.path),c.blob_sha||'',c.review_status||'candidate'])));
+ duplicates.forEach(([sha,items])=>items.forEach(c=>rows.push(['shared_sha',sha,c.source_id||'',areNormalizePath(c.path),sha,c.review_status||'candidate'])));
+ const csv=rows.map(row=>row.map(v=>{const s=String(v??'');return /[",\\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;}).join(',')).join('\\n');
+ const blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ARE-SOURCE-COMPARISON-REPORT.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+$('areComparisonExportBtn')?.addEventListener('click',exportAreComparisonCsv);
+
 function exportAreCandidates(){const data=areCandidates,header=ARE_CSV_FIELDS;const lines=[header.join(',')].concat(data.map(r=>header.map(k=>{let v=String(r[k]||'').replace(/"/g,'""');return /[",\n]/.test(v)?'"'+v+'"':v;}).join(',')));const blob=new Blob([lines.join('\n')],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ARE-F1.6-CANDIDATES-REVIEW.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 $('areThemeImportBtn')?.addEventListener('click',()=>$('areThemeCsvFile')?.click());
 $('areThemeCsvFile')?.addEventListener('change',e=>{const f=e.target.files?.[0];if(f)importAreCsvFile(f);e.target.value='';});
