@@ -131,26 +131,26 @@ $('areThemeSearch')?.addEventListener('input',e=>renderAreThemes(e.target.value)
 let areCandidates=[];let areSelectedCategory='';
 const ARE_CSV_FIELDS=['category','source_id','source_root','repo_type','path','matched_terms','git_status','blob_sha','source_health','review_status'];
 function areParseCsvDetailed(input){
- const errors=[],rows=[];const text=String(input||'').replace(/^\\uFEFF/,'');
+ const errors=[],rows=[];const text=String(input||'').replace(/^\uFEFF/,'');
  let row=[],field='',quoted=false,closedQuote=false,line=1,rowLine=1;
  for(let i=0;i<text.length;i++){
   const ch=text[i];
   if(quoted){
    if(ch==='"'&&text[i+1]==='"'){field+='"';i++;}
    else if(ch==='"'){quoted=false;closedQuote=true;}
-   else{field+=ch;if(ch==='\\n')line++;}
+   else{field+=ch;if(ch==='\n')line++;}
   }else{
    if(ch==='"'){if(field.length||closedQuote)errors.push('Línea '+line+': comilla fuera de posición.');else quoted=true;}
    else if(ch===','){row.push(field);field='';closedQuote=false;}
-   else if(ch==='\\n'){row.push(field);field='';if(row.some(x=>x.trim()))rows.push({cells:row,line:rowLine});row=[];closedQuote=false;line++;rowLine=line;}
-   else if(ch==='\\r'){if(text[i+1]==='\\n'){}else{row.push(field);field='';if(row.some(x=>x.trim()))rows.push({cells:row,line:rowLine});row=[];closedQuote=false;line++;rowLine=line;}}
+   else if(ch==='\n'){row.push(field);field='';if(row.some(x=>x.trim()))rows.push({cells:row,line:rowLine});row=[];closedQuote=false;line++;rowLine=line;}
+   else if(ch==='\\r'){if(text[i+1]==='\n'){}else{row.push(field);field='';if(row.some(x=>x.trim()))rows.push({cells:row,line:rowLine});row=[];closedQuote=false;line++;rowLine=line;}}
    else{if(closedQuote&&!/[ \\t]/.test(ch))errors.push('Línea '+line+': caracteres después de comilla de cierre.');else if(!closedQuote)field+=ch;}
   }
  }
  if(quoted)errors.push('CSV truncado: comilla abierta sin cierre (línea '+rowLine+').');
  row.push(field);if(row.some(x=>x.trim()))rows.push({cells:row,line:rowLine});
  if(!rows.length)return{records:[],errors:['CSV vacío.']};
- const header=rows.shift().cells.map(x=>x.trim().replace(/^\\uFEFF/,''));
+ const header=rows.shift().cells.map(x=>x.trim().replace(/^\uFEFF/,''));
  const required=['category','source_id','path','blob_sha'];
  const normalized=header.map(x=>x.toLowerCase());
  const duplicate=normalized.filter((x,i)=>x&&normalized.indexOf(x)!==i);
@@ -165,7 +165,7 @@ function areParseCsvDetailed(input){
   const obj={};header.forEach((key,i)=>obj[key]=String(cells[i]||'').trim());
   if(!obj.category||!obj.source_id||!obj.path){errors.push('Línea '+line+': category, source_id y path son obligatorios.');return;}
   if(!known.has(obj.category)){errors.push('Línea '+line+': categoría desconocida '+obj.category+'.');return;}
-  if(/[\\x00-\\x1F\\x7F]/.test(obj.path)){errors.push('Línea '+line+': ruta contiene caracteres de control.');return;}
+  if(/[\x00-\x1F\x7F]/.test(obj.path)){errors.push('Línea '+line+': ruta contiene caracteres de control.');return;}
   if(obj.blob_sha&&! /^[a-fA-F0-9]{40}$|^[a-fA-F0-9]{64}$/.test(obj.blob_sha)){errors.push('Línea '+line+': blob_sha debe ser SHA-1 (40) o SHA-256 (64) hexadecimal, o vacío.');return;}
   records.push(obj);
  });
