@@ -14,7 +14,7 @@ const assigned=assignModules(rec);
 assert.equal(assigned.find(x=>x.path==='repo/src/main.js').module_evidence,'MANIFEST');
 assert.equal(assigned.find(x=>x.path==='loose/readme.md').module_evidence,'HEURISTIC');
 assert.equal(assigned.find(x=>x.path==='lib/python/pkg/app.py').module_root,'lib/python');
-assert.deepEqual(extractImportTargets("import './util.js'; import './pkg'; require('pkg-a')").sort(),['./util.js','./pkg','pkg-a']);
+assert.deepEqual(extractImportTargets("import './util.js'; import './pkg'; require('pkg-a')").sort(),['./pkg','./util.js','pkg-a']);
 const mods=assigned.filter(x=>x.source_id==='SRC-A');
 const graph=buildDependencyGraph(mods,{'repo/src/main.js':"import './util.js';",'repo/src/util.js':''});
 assert.equal(graph.edges.length,0,'intra-module imports are not module dependency edges');
