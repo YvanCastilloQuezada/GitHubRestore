@@ -1,0 +1,26 @@
+name: ARE V4 UI validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'are/ui/v4/**'
+      - 'are/tests/**'
+      - '.github/workflows/are-ui-validation.yml'
+  push:
+    branches: [are/v4.11-thematic-hub]
+    paths:
+      - 'are/ui/v4/**'
+      - 'are/tests/**'
+      - '.github/workflows/are-ui-validation.yml'
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: JavaScript syntax
+        run: node --check are/ui/v4/app.js
+      - name: ARE UI structural checks
+        run: node are/tests/validate-ui.mjs
