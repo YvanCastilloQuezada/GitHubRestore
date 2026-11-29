@@ -130,11 +130,53 @@ $('areThemeSearch')?.addEventListener('input',e=>renderAreThemes(e.target.value)
 /* ARE V4.11.1 — client-side F1.6 CSV intake/review. Session-only; no backend writes. */
 let areCandidates=[];let areSelectedCategory='';
 const ARE_CSV_FIELDS=['category','source_id','source_root','repo_type','path','matched_terms','git_status','blob_sha','source_health','review_status'];
-function parseAreCsv(text){const rows=[];let row=[],field='',quoted=false;for(let i=0;i<text.length;i++){const ch=text[i];if(quoted){if(ch==='"'&&text[i+1]==='"'){field+='"';i++;}else if(ch==='"')quoted=false;else field+=ch;}else{if(ch==='"')quoted=true;else if(ch===','){row.push(field);field='';}else if(ch==='\n'){row.push(field);field='';if(row.some(x=>x.trim()))rows.push(row);row=[];}else if(ch!=='\r')field+=ch;}}row.push(field);if(row.some(x=>x.trim()))rows.push(row);if(!rows.length)return[];const header=rows.shift().map(x=>x.trim());return rows.map(r=>Object.fromEntries(header.map((key,i)=>[key,(r[i]||'').trim()]))).filter(x=>x.category&&x.path);}
+function areParseCsvDetailed(input){
+ const errors=[],rows=[];const text=String(input||'').replace(/^\\uFEFF/,'');
+ let row=[],field='',quoted=false,closedQuote=false,line=1,rowLine=1;
+ for(let i=0;i<text.length;i++){
+  const ch=text[i];
+  if(quoted){
+   if(ch==='"'&&text[i+1]==='"'){field+='"';i++;}
+   else if(ch==='"'){quoted=false;closedQuote=true;}
+   else{field+=ch;if(ch==='\\n')line++;}
+  }else{
+   if(ch==='"'){if(field.length||closedQuote)errors.push('Línea '+line+': comilla fuera de posición.');else quoted=true;}
+   else if(ch===','){row.push(field);field='';closedQuote=false;}
+   else if(ch==='\\n'){row.push(field);field='';if(row.some(x=>x.trim()))rows.push({cells:row,line:rowLine});row=[];closedQuote=false;line++;rowLine=line;}
+   else if(ch==='\\r'){if(text[i+1]==='\\n'){}else{row.push(field);field='';if(row.some(x=>x.trim()))rows.push({cells:row,line:rowLine});row=[];closedQuote=false;line++;rowLine=line;}}
+   else{if(closedQuote&&!/[ \\t]/.test(ch))errors.push('Línea '+line+': caracteres después de comilla de cierre.');else if(!closedQuote)field+=ch;}
+  }
+ }
+ if(quoted)errors.push('CSV truncado: comilla abierta sin cierre (línea '+rowLine+').');
+ row.push(field);if(row.some(x=>x.trim()))rows.push({cells:row,line:rowLine});
+ if(!rows.length)return{records:[],errors:['CSV vacío.']};
+ const header=rows.shift().cells.map(x=>x.trim().replace(/^\\uFEFF/,''));
+ const required=['category','source_id','path','blob_sha'];
+ const normalized=header.map(x=>x.toLowerCase());
+ const duplicate=normalized.filter((x,i)=>x&&normalized.indexOf(x)!==i);
+ if(duplicate.length)errors.push('Cabeceras duplicadas: '+[...new Set(duplicate)].join(', '));
+ const missing=required.filter(x=>!normalized.includes(x));
+ if(missing.length)errors.push('Faltan columnas obligatorias: '+missing.join(', '));
+ if(errors.length)return{records:[],errors};
+ const known=new Set(ARE_THEMES.map(x=>x[0]));
+ const records=[];
+ rows.forEach(({cells,line},idx)=>{
+  if(cells.length!==header.length){errors.push('Línea '+line+': '+cells.length+' columnas; se esperaban '+header.length+'.');return;}
+  const obj={};header.forEach((key,i)=>obj[key]=String(cells[i]||'').trim());
+  if(!obj.category||!obj.source_id||!obj.path){errors.push('Línea '+line+': category, source_id y path son obligatorios.');return;}
+  if(!known.has(obj.category)){errors.push('Línea '+line+': categoría desconocida '+obj.category+'.');return;}
+  if(/[\\x00-\\x1F\\x7F]/.test(obj.path)){errors.push('Línea '+line+': ruta contiene caracteres de control.');return;}
+  if(obj.blob_sha&&! /^[a-fA-F0-9]{40}$|^[a-fA-F0-9]{64}$/.test(obj.blob_sha)){errors.push('Línea '+line+': blob_sha debe ser SHA-1 (40) o SHA-256 (64) hexadecimal, o vacío.');return;}
+  records.push(obj);
+ });
+ if(errors.length)return{records:[],errors};
+ return{records,errors:[]};
+}
+function parseAreCsv(text){const result=areParseCsvDetailed(text);if(result.errors.length)throw new Error(result.errors.slice(0,5).join(' | ')+(result.errors.length>5?' | + '+(result.errors.length-5)+' errores adicionales':''));return result.records;}
 function areCategoryCount(id){return areCandidates.filter(x=>x.category===id).length;}
 function renderAreThemeCounts(){document.querySelectorAll('[data-theme]').forEach(el=>{const id=el.dataset.theme;const badge=el.querySelector('.are-empty');if(badge)badge.textContent=areCategoryCount(id)+' candidatos';});$('areThemeCount').textContent=ARE_THEMES.length+' categorías · '+areCandidates.length+' candidatos importados';}
 function renderAreCandidateRows(id){const candidates=areCandidates.filter(c=>c.category===id);const detail=$('areThemeDetail');const shaFrequency=new Map();areCandidates.forEach(c=>{if(c.blob_sha)shaFrequency.set(c.blob_sha,(shaFrequency.get(c.blob_sha)||0)+1);});if(!detail)return;const table=candidates.length?'<table class="are-theme-candidate-table"><thead><tr><th>Fuente / ruta</th><th>Hash</th><th>Estado fuente</th><th>Revisión</th></tr></thead><tbody>'+candidates.map((c,i)=>'<tr><td><strong>'+esc(c.source_id||'—')+'</strong>'+((c.blob_sha&&shaFrequency.get(c.blob_sha)>1)?'<br><span class="are-empty">SHA duplicado ×'+shaFrequency.get(c.blob_sha)+'</span>':'')+'<br>'+esc(c.repo_type||'—')+'<br><span class="mono">'+esc(c.path)+'</span></td><td class="mono">'+esc(c.blob_sha||'—')+'</td><td>'+esc(c.git_status||'—')+'<br>'+esc(c.source_health||'—')+'</td><td><select class="are-review" data-review="'+i+'">'+['candidate','accepted','rejected','duplicate','conflict','pending'].map(v=>'<option value="'+v+'"'+(c.review_status===v?' selected':'')+'>'+v+'</option>').join('')+'</select></td></tr>').join('')+'</tbody></table>':'<p>No hay candidatos de esta categoría en el CSV importado.</p>';detail.innerHTML+='<h3 style="margin-top:14px">Candidatos de '+esc(id)+' ('+candidates.length+')</h3>'+table;detail.querySelectorAll('[data-review]').forEach(sel=>sel.onchange=()=>{const ix=Number(sel.dataset.review),record=candidates[ix];record.review_status=sel.value;renderAreThemeCounts();toast('Revisión actualizada en memoria de esta sesión. No se guardó en servidor.');});}
-function importAreCsvFile(file){const reader=new FileReader();reader.onload=()=>{try{const parsed=parseAreCsv(String(reader.result));if(!parsed.length)throw new Error('CSV vacío o sin columnas category/path.');areCandidates=parsed;renderAreThemes($('areThemeSearch')?.value||'');renderAreThemeCounts();$('areThemeImportStatus').textContent='CSV importado localmente: '+parsed.length+' registros. Datos en memoria del navegador; no persistidos.';toast('Candidatos importados: '+parsed.length);}catch(e){$('areThemeImportStatus').textContent='Importación rechazada: '+e.message;toast('CSV rechazado: '+e.message);}};reader.onerror=()=>toast('Error leyendo CSV');reader.readAsText(file);}
+function importAreCsvFile(file){const reader=new FileReader();reader.onload=()=>{try{const result=areParseCsvDetailed(String(reader.result));if(result.errors.length)throw new Error(result.errors.slice(0,5).join(' | ')+(result.errors.length>5?' | + '+(result.errors.length-5)+' errores adicionales':''));const parsed=result.records;if(!parsed.length)throw new Error('CSV sin registros válidos.');areCandidates=parsed;renderAreThemes($('areThemeSearch')?.value||'');renderAreThemeCounts();$('areThemeImportStatus').textContent='CSV importado localmente: '+parsed.length+' registros. Datos en memoria del navegador; no persistidos.';toast('Candidatos importados: '+parsed.length);}catch(e){$('areThemeImportStatus').textContent='Importación rechazada; datos previos conservados: '+e.message;toast('CSV rechazado: '+e.message);}};reader.onerror=()=>{$('areThemeImportStatus').textContent='Importación rechazada: error de lectura del archivo.';toast('Error leyendo CSV');};reader.readAsText(file);}
 function areNormalizePath(p){return String(p||'').trim().split(String.fromCharCode(92)).join('/').replace(/^\\.\\//,'').replace(/\\/+/g,'/');}
 function areBuildComparison(){
  const byPath=new Map(),bySha=new Map(),bySource=new Map();
