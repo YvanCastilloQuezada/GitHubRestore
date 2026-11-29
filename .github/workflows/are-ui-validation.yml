@@ -38,6 +38,10 @@ jobs:
         run: python3 -m py_compile are/acquisition/are-content-themes.py
       - name: Content thematic scanner tests
         run: python3 are/tests/content-themes.test.py
+      - name: Local repository API syntax
+        run: python3 -m py_compile are/local_api.py
+      - name: Local repository API tests
+        run: python3 are/tests/local-api.test.py
       - name: Module structure tests
         run: node are/tests/module-structure.test.mjs
       - name: JavaScript syntax
