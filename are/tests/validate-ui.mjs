@@ -14,6 +14,8 @@ assert.match(js, /Cabeceras duplicadas/, 'duplicate headers are rejected');
 assert.match(js, /Faltan columnas obligatorias/, 'required headers are checked');
 assert.match(js, /blob_sha debe ser SHA-1/, 'SHA format validation exists');
 assert.match(js, /datos previos conservados/, 'failed imports preserve prior dataset');
+assert.match(js, /registro duplicado/, 'duplicate source-path records are rejected');
+assert.match(js, /conflicto dentro de fuente/, 'same-source path conflicts are rejected');
 assert.match(js, /function areBuildComparison\(/, 'cross-source comparison exists');
 assert.match(js, /function renderAreComparison\(/, 'comparison view exists');
 assert.match(js, /function exportAreComparisonCsv\(/, 'comparison report export exists');
