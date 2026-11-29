@@ -159,7 +159,7 @@ function areParseCsvDetailed(input){
  if(missing.length)errors.push('Faltan columnas obligatorias: '+missing.join(', '));
  if(errors.length)return{records:[],errors};
  const known=new Set(ARE_THEMES.map(x=>x[0]));
- const records=[];
+ const records=[],seenSourcePath=new Map(),seenExact=new Set();
  rows.forEach(({cells,line},idx)=>{
   if(cells.length!==header.length){errors.push('Línea '+line+': '+cells.length+' columnas; se esperaban '+header.length+'.');return;}
   const obj={};header.forEach((key,i)=>obj[key]=String(cells[i]||'').trim());
@@ -167,6 +167,10 @@ function areParseCsvDetailed(input){
   if(!known.has(obj.category)){errors.push('Línea '+line+': categoría desconocida '+obj.category+'.');return;}
   if(/[\x00-\x1F\x7F]/.test(obj.path)){errors.push('Línea '+line+': ruta contiene caracteres de control.');return;}
   if(obj.blob_sha&&! /^[a-fA-F0-9]{40}$|^[a-fA-F0-9]{64}$/.test(obj.blob_sha)){errors.push('Línea '+line+': blob_sha debe ser SHA-1 (40) o SHA-256 (64) hexadecimal, o vacío.');return;}
+  const normalizedPath=areNormalizePath(obj.path),sourcePathKey=obj.source_id+'\\u0000'+normalizedPath,exactKey=sourcePathKey+'\\u0000'+obj.blob_sha;
+  if(seenSourcePath.has(sourcePathKey)&&seenSourcePath.get(sourcePathKey)!==obj.blob_sha){errors.push('Línea '+line+': conflicto dentro de fuente; la misma ruta aparece con SHA diferentes.');return;}
+  if(seenExact.has(exactKey)){errors.push('Línea '+line+': registro duplicado (misma fuente, ruta y SHA).');return;}
+  seenSourcePath.set(sourcePathKey,obj.blob_sha);seenExact.add(exactKey);
   records.push(obj);
  });
  if(errors.length)return{records:[],errors};
