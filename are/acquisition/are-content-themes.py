@@ -21,6 +21,11 @@ def safe_member(name):
  p=PurePosixPath(name)
  return not p.is_absolute() and '..' not in p.parts
 
+def term_matches(text, term):
+ # Avoid short tokens matching inside unrelated words (e.g. 'ai' in 'main').
+ pattern=r'(?<![a-z0-9])'+re.escape(term)+r'(?![a-z0-9])'
+ return re.search(pattern,text,re.IGNORECASE) is not None
+
 def scan_bundle(bundle_path):
  rows=[]; errors=[]
  with tarfile.open(bundle_path,'r:gz') as tar:
@@ -42,7 +47,7 @@ def scan_bundle(bundle_path):
    text=data[:2*1024*1024].decode('utf-8','ignore')
    low=text.lower(); matches=[]
    for category,terms in THEMES.items():
-    found=sorted(set(term for term in terms if term in low))
+    found=sorted(set(term for term in terms if term_matches(low,term)))
     if found: matches.append({'category':category,'terms':found,'score':len(found)})
    if not matches: continue
    matches.sort(key=lambda x:(-x['score'],x['category']))
