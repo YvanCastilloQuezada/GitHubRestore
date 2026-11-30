@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ARE V5.2 — Inventario real</title><link rel="stylesheet" href="styles.css"></head><body>
+<header><div><div class="brand">ARE</div><h1>ARKI Recovery Engine <span>V5.2</span></h1><p>Importación de inventario real · Local · Read-only</p></div><div class="versionlinks"><a href="../v5.1/">V5.1</a><a class="active" href="../v5.2/">V5.2</a><a href="../v5.3/">V5.3</a></div></header>
+<main><section class="hero"><div><h2>Inventario de repositorios</h2><p>Esta versión no carga repositorios de ejemplo. Importa un JSON generado por ARE Scanner y muestra los datos contenidos en el archivo.</p></div><label class="filebutton">Importar JSON de inventario<input id="file" type="file" accept=".json,application/json"></label><button id="clear" class="secondary">Limpiar datos</button></section>
+<div id="status" class="status">Esperando archivo de inventario JSON.</div>
+<section class="metrics" id="metrics"><article><small>Repositorios</small><strong>—</strong></article><article><small>Worktrees</small><strong>—</strong></article><article><small>Ramas</small><strong>—</strong></article><article><small>Commits incluidos</small><strong>—</strong></article></section>
+<section class="layout"><aside><h3>Repositorios</h3><input id="search" placeholder="Filtrar repositorios"><div id="repoList" class="repo-list"><p class="empty">Importa un JSON para empezar.</p></div></aside><section class="details"><div class="detailhead"><h3 id="repoTitle">Detalle del repositorio</h3><span id="readonly" class="badge">READ ONLY</span></div><div id="repoDetails"><p class="empty">Sin inventario cargado.</p></div></section></section>
+<section class="integrity"><h3>Origen e integridad</h3><div id="integrity">No se ha importado ningún archivo.</div></section></main>
+<footer>ARE V5.2 · Datos importados localmente en memoria del navegador · No modifica repositorios</footer><script src="app.js"></script></body></html>
