@@ -10,6 +10,7 @@ from .intelligence.mo12i.ingest import ingest_report
 from .intelligence.mo12i.mo12g_adapter import normalize_graph
 from .intelligence.mo12i.mo12g_lineage import enrich_lineage
 from .intelligence.mo12i.util import dump_json, load_json, sha256_file
+from .intelligence.unified_graph.cli import add_parser as add_unified_graph_parser, run as run_unified_graph
 
 
 
@@ -54,6 +55,8 @@ def main():
     )
     lineage_parser.add_argument("--input", required=True)
     lineage_parser.add_argument("--output", required=True)
+
+    unified_graph_parser = add_unified_graph_parser(intelligence_sub)
 
     args = parser.parse_args()
 
@@ -119,6 +122,8 @@ def main():
 
     if args.command == "intelligence":
         try:
+            if args.intelligence_command == "graph":
+                return run_unified_graph(args)
             if args.intelligence_command == "ingest":
                 results = [
                     ingest_report(Path(name).expanduser().resolve())
