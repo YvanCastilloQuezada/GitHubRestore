@@ -59,3 +59,25 @@ Unittest discovery does not automatically execute pytest function-based tests.
 ## Safety
 
 The inventory and graph-audit commands are read-only with respect to source repositories and graph inputs. Reports are written separately. No structural pass may be represented as proof of runtime functionality or production readiness.
+
+## ARE Intelligence Engine — MO-12I
+
+MO-12I is integrated inside `are/intelligence/mo12i/`; it is not a
+separate installation or independent application.
+
+The integrated subsystem provides report ingestion, structural
+detection, comparability gates, conservative file deltas, lifecycle
+events, MO-12G graph normalization and relationship lineage enrichment.
+
+Central CLI:
+
+- `are intelligence ingest REPORT.json --out ingest.json`
+- `are intelligence normalize-mo12g --input GRAPH.json --output ADAPTER.json`
+- `are intelligence enrich-lineage --input ADAPTER.json --output LINEAGE.json`
+
+The Python APIs for comparison and lifecycle evolution remain available
+inside `are.intelligence.mo12i`.
+
+MO-12I preserves candidate-only status and distinguishes direct
+provenance from endpoint-inferred lineage. These operations do not
+establish runtime behavior or production readiness.
