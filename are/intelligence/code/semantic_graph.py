@@ -76,16 +76,44 @@ def validate_semantic_graph(nodes: list[dict], edges: list[dict]) -> None:
 
         attached = outgoing_calls.get(node["id"], [])
         resolution = node.get("resolution")
+        declaration_id = node.get("resolved_declaration_id")
 
-        if resolution == "RESOLVED" and len(attached) != 1:
-            raise ValueError(
-                "RESOLVED call site must have exactly one CALLS edge"
-            )
+        if resolution not in {
+            "RESOLVED",
+            "TARGET_NOT_IN_PROJECT",
+            "UNRESOLVED",
+        }:
+            raise ValueError("CALL_SITE has unsupported resolution state")
 
-        if resolution != "RESOLVED" and attached:
-            raise ValueError(
-                "Unresolved call site cannot have CALLS edges"
-            )
+        if resolution == "RESOLVED":
+            if not declaration_id:
+                raise ValueError(
+                    "RESOLVED call site requires declaration identity"
+                )
+            if len(attached) != 1:
+                raise ValueError(
+                    "RESOLVED call site must have exactly one CALLS edge"
+                )
+
+        elif resolution == "TARGET_NOT_IN_PROJECT":
+            if not declaration_id:
+                raise ValueError(
+                    "TARGET_NOT_IN_PROJECT requires declaration identity"
+                )
+            if attached:
+                raise ValueError(
+                    "Non-resolved call site cannot have CALLS edges"
+                )
+
+        else:
+            if declaration_id is not None:
+                raise ValueError(
+                    "UNRESOLVED call site cannot have declaration identity"
+                )
+            if attached:
+                raise ValueError(
+                    "Non-resolved call site cannot have CALLS edges"
+                )
 
 
 def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
@@ -101,7 +129,6 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
     diagnostics: list[dict] = []
 
     file_nodes: dict[str, str] = {}
-    declarations_by_semantic: dict[str, list[str]] = defaultdict(list)
     declarations_by_id: dict[str, str] = {}
     declarations_by_location: dict[tuple[str, str], list[str]] = defaultdict(list)
 
@@ -194,9 +221,6 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
             })
 
             declarations_by_location[location].append(declaration_id)
-
-            if semantic:
-                declarations_by_semantic[semantic].append(declaration_id)
 
             add_edge(
                 "DECLARES",
@@ -309,19 +333,6 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
                         "semantic_symbol": semantic,
                     },
                 )
-            elif resolution == "OVERLOAD_SET":
-                for target in targets:
-                    add_edge(
-                        "CALLS",
-                        call_id,
-                        target,
-                        {
-                            "path": source_path,
-                            "line": call["line"],
-                            "semantic_symbol": semantic,
-                        },
-                        "OVERLOAD_SET",
-                    )
             else:
                 diagnostics.append({
                     "type": "CALL_TARGET_NOT_RESOLVED",
@@ -337,7 +348,7 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
     unresolved_calls = sum(
         1 for node in nodes.values()
         if node["type"] == "CALL_SITE"
-        and node["resolution"] not in ("RESOLVED", "OVERLOAD_SET")
+        and node["resolution"] != "RESOLVED"
     )
 
     return {
@@ -362,11 +373,6 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
                 1 for n in nodes.values()
                 if n["type"] == "CALL_SITE"
                 and n["resolution"] == "RESOLVED"
-            ),
-            "overload_call_sites": sum(
-                1 for n in nodes.values()
-                if n["type"] == "CALL_SITE"
-                and n["resolution"] == "OVERLOAD_SET"
             ),
             "unresolved_calls": unresolved_calls,
             "edges": len(edges),
