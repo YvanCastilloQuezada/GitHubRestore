@@ -1,34 +1,61 @@
 # ARKI Recovery Engine (ARE)
 
+ARE is a local-first software recovery, intelligence and reconstruction engine.
 
-ARE is an independent, local-first recovery inventory tool. Version 0.1.1 operates in READ-ONLY mode: it reads local Git metadata and working-tree state, and writes only its report files to the chosen output directory. It does not fetch, pull, checkout, merge, rebase, stage, commit, or alter scanned source repositories.
+Its purpose is to discover, understand, evaluate and selectively recover software components from historical repositories and evidence sources. ARE preserves provenance and distinguishes verified facts from inferences.
 
-## ARE-01.1 capabilities
-- Discovers repositories within user-supplied roots with a configurable depth.
-- Groups linked worktrees by Git common directory so a worktree set is not counted as multiple repositories.
-- Enumerates local and remote-tracking branch refs using full ref names.
-- Records working-tree status and hashes content of changed regular files/symlinks (up to 50 MiB per file).
-- Redacts user/password and sensitive URL query values from remote URLs.
-- Explicitly marks remote freshness as `unknown_local_refs_only`; no network refresh is performed.
-- Labels commit history as a 40-entry sample, not exhaustive.
+## Current implementation — version 0.1.1
+
+### Git inventory: scan
+- Discovers repositories within user-supplied roots.
+- Groups linked worktrees.
+- Enumerates local and remote-tracking branches.
+- Records working-tree status and hashes changed files.
+- Redacts sensitive remote URL values.
 - Produces JSON and Markdown inventory reports.
+- Does not refresh remote references.
 
-## Limits and safety
-- Hashing is limited to changed files and 50 MiB per file; skipped items are recorded. A working-tree fingerprint is not a full repository snapshot hash.
-- Git refs are local-only; remote branches may be stale.
-- PRs, remote-only branches, server-side metadata, and complete history are not discovered in 0.1.1.
-- A root that is itself a Git repo is treated as an entry point; linked worktrees from that repo are included even if outside that root.
-- `--max-depth` limits discovery when walking directory roots; it does not limit worktrees enumerated directly from a discovered repository.
-- Reports are written to the output directory. Use an output path outside the source roots to avoid report files appearing in scan coverage.
+### Evidence graph audit: graph-audit
+- Reads a MO-12G-compatible JSON evidence graph.
+- Checks node and edge identifiers.
+- Detects dangling edges and invalid candidate links.
+- Distinguishes candidate entities from CAPNODE projections.
+- Checks projection resolution and provenance presence.
+- Writes a separate JSON audit report without modifying the source graph.
 
-## Usage
-```bash
-python3 -m are scan --roots /path/to/repositories --output /path/to/reports --max-depth 5
-```
+PASS_WITH_LIMITATIONS means the implemented structural checks passed. It does not certify runtime functionality, semantic correctness or independently authenticated provenance.
+
+Production readiness remains NO_GREEN.
+
+## Target architecture
+
+1. Source Acquisition.
+2. Intelligence Engine.
+3. Evidence and Trust Engine.
+4. ARE-BOX.
+5. Reconstruction Engine.
+6. ARE UI.
+
+MO-12G supplies the static evidence and capability graph. MO-12I supplies ingestion and lifecycle evidence. ARE must orchestrate these capabilities and implement the missing thematic intelligence, selective recovery and reconstruction workflows.
+
+## Current limitations
+
+The current commands do not implement complete repository acquisition, Topic Intelligence, Function Intelligence, semantic component comparison, historical reconstruction, ARE-BOX extraction, selective transplant, pruning or runtime certification.
+
+These are target capabilities, not completed implementation claims.
 
 ## Tests
-```bash
-python3 -m unittest discover -s tests -v
-```
 
-No third-party dependencies required.
+Run the complete pytest suite from the repository root:
+
+    python3 -m pytest -q
+
+Run unittest-based tests from the repository root:
+
+    python3 -m unittest discover -s tests -v
+
+Unittest discovery does not automatically execute pytest function-based tests.
+
+## Safety
+
+The inventory and graph-audit commands are read-only with respect to source repositories and graph inputs. Reports are written separately. No structural pass may be represented as proof of runtime functionality or production readiness.
