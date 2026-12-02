@@ -1,1 +1,0 @@
-"""ARE intelligence subsystems."""

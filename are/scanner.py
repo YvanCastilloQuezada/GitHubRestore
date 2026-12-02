@@ -49,18 +49,8 @@ def discover_working_trees(roots, max_depth=5):
                 depth = len(current_path.relative_to(root).parts)
             except ValueError:
                 depth = max_depth
-
-            # Detectar antes de filtrar .git: también puede ser un archivo
-            # en los linked worktrees de Git.
-            has_git_marker = ".git" in dirs or ".git" in files
-
-            # No recorrer directorios internos de Git ni carpetas excluidas.
-            dirs[:] = [
-                d for d in dirs
-                if d not in SKIP_DIRS and depth < max_depth
-            ]
-
-            if has_git_marker:
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and depth < max_depth]
+            if ".git" in dirs or ".git" in files:
                 repo_root = root_of(current_path)
                 if repo_root:
                     cdir = common_dir(repo_root)
