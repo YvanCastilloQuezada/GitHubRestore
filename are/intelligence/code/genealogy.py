@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+
 from collections import defaultdict
 from typing import Any
 
@@ -335,6 +337,310 @@ def compare_semantic_graphs(
             "added": len(added),
             "deleted": len(deleted),
             "ambiguous": len(ambiguous),
+        },
+        "production_readiness": "NO_GREEN",
+    }
+def _lineage_identity(origin_commit: str, declaration_id: str) -> str:
+    """Return a deterministic ARE identity for a declaration lineage."""
+    payload = f"{origin_commit}:{declaration_id}"
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return f"ARE-LINEAGE:{digest[:32]}"
+
+
+def trace_semantic_genealogy(
+    graphs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """
+    Reconstruct declaration trajectories across an ordered graph sequence.
+
+    Graph order is supplied by the caller. Git ancestry is not verified.
+
+    A confirmed match carries its lineage forward. Added declarations and
+    ambiguous targets start independent lineages. Deleted or ambiguous
+    source lineages are closed and can never be silently resurrected.
+    """
+    if not isinstance(graphs, list) or len(graphs) < 2:
+        raise ValueError("At least two ordered semantic graphs are required")
+
+    commits = []
+    declarations_by_commit = []
+
+    for graph in graphs:
+        if not isinstance(graph, dict):
+            raise ValueError("Every semantic graph must be an object")
+
+        commit = graph.get("commit")
+        if not isinstance(commit, str) or not commit.strip():
+            raise ValueError("Every graph requires a non-empty commit")
+
+        commits.append(commit)
+        declarations_by_commit.append(_declarations(graph))
+
+    if len(commits) != len(set(commits)):
+        raise ValueError("Semantic graph commits must be unique")
+
+    trajectories: dict[str, dict[str, Any]] = {}
+    events: list[dict[str, Any]] = []
+
+    def start_lineage(
+        commit: str,
+        declaration: dict[str, Any],
+        origin_reason: str,
+    ) -> str:
+        declaration_id = declaration["declaration_id"]
+        lineage_id = _lineage_identity(commit, declaration_id)
+
+        if lineage_id in trajectories:
+            raise ValueError("Duplicate ARE lineage identity")
+
+        trajectories[lineage_id] = {
+            "lineage_id": lineage_id,
+            "origin_commit": commit,
+            "origin_declaration_id": declaration_id,
+            "origin_reason": origin_reason,
+            "status": "ACTIVE",
+            "ended_at": None,
+            "observations": [{
+                "commit": commit,
+                "declaration_id": declaration_id,
+                "path": declaration.get("path"),
+                "qualified_name": declaration.get("qualified_name"),
+                "kind": declaration.get("kind"),
+            }],
+            "transitions": [],
+        }
+        return lineage_id
+
+    first_commit = commits[0]
+    current_lineages: dict[str, str] = {}
+    lineage_index: list[dict[str, str]] = []
+
+    for declaration in declarations_by_commit[0]:
+        declaration_id = declaration["declaration_id"]
+        lineage_id = start_lineage(
+            first_commit, declaration, "INITIAL_OBSERVATION"
+        )
+        current_lineages[declaration_id] = lineage_id
+        lineage_index.append({
+            "commit": first_commit,
+            "declaration_id": declaration_id,
+            "lineage_id": lineage_id,
+        })
+
+    for index in range(1, len(graphs)):
+        base_graph = graphs[index - 1]
+        target_graph = graphs[index]
+        base_commit = commits[index - 1]
+        target_commit = commits[index]
+
+        base_declarations = declarations_by_commit[index - 1]
+        target_declarations = declarations_by_commit[index]
+
+        base_ids = {
+            item["declaration_id"] for item in base_declarations
+        }
+        target_by_id = {
+            item["declaration_id"]: item for item in target_declarations
+        }
+
+        if set(current_lineages) != base_ids:
+            raise ValueError(
+                "Internal lineage coverage does not match base graph"
+            )
+
+        comparison = compare_semantic_graphs(base_graph, target_graph)
+
+        matched_base = []
+        matched_target = []
+        deleted_ids = list(comparison["deleted_declarations"])
+        added_ids = list(comparison["added_declarations"])
+        ambiguous_base = []
+        ambiguous_target = []
+
+        next_lineages: dict[str, str] = {}
+
+        for match in comparison["matches"]:
+            base_id = match["base_declaration_id"]
+            target_id = match["target_declaration_id"]
+
+            if base_id not in current_lineages or target_id not in target_by_id:
+                raise ValueError("Comparison references an unknown declaration")
+
+            if base_id in matched_base or target_id in matched_target:
+                raise ValueError("Comparison contains duplicate correspondence")
+
+            lineage_id = current_lineages[base_id]
+            target_declaration = target_by_id[target_id]
+            trajectory = trajectories[lineage_id]
+
+            trajectory["observations"].append({
+                "commit": target_commit,
+                "declaration_id": target_id,
+                "path": target_declaration.get("path"),
+                "qualified_name": target_declaration.get("qualified_name"),
+                "kind": target_declaration.get("kind"),
+            })
+
+            transition = {
+                "base_commit": base_commit,
+                "target_commit": target_commit,
+                "base_declaration_id": base_id,
+                "target_declaration_id": target_id,
+                "classification": match["classification"],
+                "confidence": match.get("confidence"),
+                "evidence": match.get("evidence", []),
+            }
+            trajectory["transitions"].append(transition)
+            next_lineages[target_id] = lineage_id
+
+            events.append({
+                "type": match["classification"],
+                "lineage_id": lineage_id,
+                **transition,
+            })
+            matched_base.append(base_id)
+            matched_target.append(target_id)
+
+        for group in comparison["ambiguous_matches"]:
+            ambiguous_base.extend(group.get("base", []))
+            ambiguous_target.extend(group.get("target", []))
+
+        # Every declaration must be accounted for exactly once.
+        if (
+            len(matched_base + deleted_ids + ambiguous_base) != len(base_ids)
+            or set(matched_base + deleted_ids + ambiguous_base) != base_ids
+        ):
+            raise ValueError("Base declarations are not fully accounted for")
+
+        if (
+            len(matched_target + added_ids + ambiguous_target)
+            != len(target_by_id)
+            or set(matched_target + added_ids + ambiguous_target)
+            != set(target_by_id)
+        ):
+            raise ValueError("Target declarations are not fully accounted for")
+
+        for declaration_id in deleted_ids:
+            lineage_id = current_lineages[declaration_id]
+            trajectory = trajectories[lineage_id]
+            trajectory["status"] = "DELETED"
+            trajectory["ended_at"] = target_commit
+
+            events.append({
+                "type": "DELETED",
+                "lineage_id": lineage_id,
+                "base_commit": base_commit,
+                "target_commit": target_commit,
+                "base_declaration_id": declaration_id,
+                "target_declaration_id": None,
+                "evidence": ["NO_CONFIRMED_CORRESPONDENCE"],
+            })
+
+        for group in comparison["ambiguous_matches"]:
+            base_group = group.get("base", [])
+            target_group = group.get("target", [])
+
+            base_lineages = []
+            for declaration_id in base_group:
+                lineage_id = current_lineages[declaration_id]
+                base_lineages.append(lineage_id)
+                trajectory = trajectories[lineage_id]
+                trajectory["status"] = "AMBIGUOUS"
+                trajectory["ended_at"] = target_commit
+
+            target_lineages = []
+            for declaration_id in target_group:
+                lineage_id = start_lineage(
+                    target_commit,
+                    target_by_id[declaration_id],
+                    "AMBIGUOUS_PREDECESSOR",
+                )
+                next_lineages[declaration_id] = lineage_id
+                target_lineages.append(lineage_id)
+
+            events.append({
+                "type": "AMBIGUOUS",
+                "base_commit": base_commit,
+                "target_commit": target_commit,
+                "base_declaration_ids": base_group,
+                "target_declaration_ids": target_group,
+                "base_lineage_ids": base_lineages,
+                "target_lineage_ids": target_lineages,
+                "reason": group.get("reason"),
+                "evidence": ["IDENTITY_NOT_PROVEN"],
+            })
+
+        for declaration_id in added_ids:
+            lineage_id = start_lineage(
+                target_commit,
+                target_by_id[declaration_id],
+                "NEW_DECLARATION",
+            )
+            next_lineages[declaration_id] = lineage_id
+
+            events.append({
+                "type": "ADDED",
+                "lineage_id": lineage_id,
+                "base_commit": base_commit,
+                "target_commit": target_commit,
+                "base_declaration_id": None,
+                "target_declaration_id": declaration_id,
+                "evidence": ["NO_PREDECESSOR"],
+            })
+
+        if set(next_lineages) != set(target_by_id):
+            raise ValueError("Target lineage coverage is incomplete")
+
+        current_lineages = next_lineages
+
+        for declaration_id, lineage_id in sorted(current_lineages.items()):
+            lineage_index.append({
+                "commit": target_commit,
+                "declaration_id": declaration_id,
+                "lineage_id": lineage_id,
+            })
+
+    active_count = sum(
+        1 for item in trajectories.values()
+        if item["status"] == "ACTIVE"
+    )
+    deleted_count = sum(
+        1 for item in trajectories.values()
+        if item["status"] == "DELETED"
+    )
+    ambiguous_count = sum(
+        1 for item in trajectories.values()
+        if item["status"] == "AMBIGUOUS"
+    )
+    ambiguous_groups = sum(
+        1 for event in events if event["type"] == "AMBIGUOUS"
+    )
+    ambiguous_targets = sum(
+        len(event["target_declaration_ids"])
+        for event in events if event["type"] == "AMBIGUOUS"
+    )
+    ambiguous_origins = sum(
+        1 for item in trajectories.values()
+        if item["origin_reason"] == "AMBIGUOUS_PREDECESSOR"
+    )
+
+    return {
+        "schema": "ARE_CODE_GENEALOGY_TRACE_0.1",
+        "commits": commits,
+        "trajectories": list(trajectories.values()),
+        "events": events,
+        "lineage_index": lineage_index,
+        "summary": {
+            "versions": len(graphs),
+            "transitions": len(graphs) - 1,
+            "trajectories": len(trajectories),
+            "active": active_count,
+            "deleted": deleted_count,
+            "ambiguous": ambiguous_count,
+            "ambiguous_groups": ambiguous_groups,
+            "ambiguous_targets": ambiguous_targets,
+            "ambiguous_origins": ambiguous_origins,
+            "events": len(events),
         },
         "production_readiness": "NO_GREEN",
     }
