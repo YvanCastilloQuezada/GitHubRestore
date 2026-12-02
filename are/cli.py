@@ -6,6 +6,10 @@ from pathlib import Path
 from .scanner import scan
 from .evidence_graph import audit_graph
 from .reports import save_json, save_markdown
+from .intelligence.mo12i.ingest import ingest_report
+from .intelligence.mo12i.mo12g_adapter import normalize_graph
+from .intelligence.mo12i.mo12g_lineage import enrich_lineage
+from .intelligence.mo12i.util import dump_json, load_json, sha256_file
 
 
 
@@ -23,6 +27,33 @@ def main():
     )
     graph_parser.add_argument("--input", required=True, help="Input evidence graph JSON")
     graph_parser.add_argument("--output", required=True, help="Output audit report JSON")
+
+
+    intelligence_parser = subparsers.add_parser(
+        "intelligence",
+        help="ARE Intelligence Engine: MO-12I report and graph processing"
+    )
+    intelligence_sub = intelligence_parser.add_subparsers(
+        dest="intelligence_command", required=True
+    )
+
+    ingest_parser = intelligence_sub.add_parser(
+        "ingest", help="Ingest reports and preserve source evidence"
+    )
+    ingest_parser.add_argument("reports", nargs="+")
+    ingest_parser.add_argument("--out", required=True)
+
+    normalize_parser = intelligence_sub.add_parser(
+        "normalize-mo12g", help="Normalize a MO-12G evidence graph"
+    )
+    normalize_parser.add_argument("--input", required=True)
+    normalize_parser.add_argument("--output", required=True)
+
+    lineage_parser = intelligence_sub.add_parser(
+        "enrich-lineage", help="Enrich MO-12G relationship lineage"
+    )
+    lineage_parser.add_argument("--input", required=True)
+    lineage_parser.add_argument("--output", required=True)
 
     args = parser.parse_args()
 
@@ -83,6 +114,67 @@ def main():
         print("==============================================")
 
         return 2 if report["audit_status"] == "FAIL" else 0
+
+
+
+    if args.command == "intelligence":
+        try:
+            if args.intelligence_command == "ingest":
+                results = [
+                    ingest_report(Path(name).expanduser().resolve())
+                    for name in args.reports
+                ]
+                output = Path(args.out).expanduser().resolve()
+                dump_json(output, {
+                    "pipeline": "ARE_INTELLIGENCE",
+                    "component": "MO-12I",
+                    "version": "0.1.1",
+                    "ingested": results
+                })
+                print(json.dumps({
+                    "component": "MO-12I",
+                    "report_count": len(results),
+                    "output": str(output),
+                    "statuses": [
+                        result.get("adapter_status", "not_reported")
+                        for result in results
+                    ]
+                }, indent=2, ensure_ascii=False))
+                return 0
+
+            if args.intelligence_command == "normalize-mo12g":
+                input_file = Path(args.input).expanduser().resolve()
+                output_file = Path(args.output).expanduser().resolve()
+                graph = load_json(input_file)
+                normalized = normalize_graph(
+                    graph,
+                    graph_sha256=sha256_file(input_file)
+                )
+                dump_json(output_file, normalized)
+                print(json.dumps({
+                    "operation": "normalize-mo12g",
+                    "output": str(output_file),
+                    "summary": normalized.get("summary", {}),
+                    "integrity_report": normalized.get("integrity_report", {})
+                }, indent=2, ensure_ascii=False))
+                return 0
+
+            if args.intelligence_command == "enrich-lineage":
+                input_file = Path(args.input).expanduser().resolve()
+                output_file = Path(args.output).expanduser().resolve()
+                adapter = load_json(input_file)
+                lineage = enrich_lineage(adapter)
+                dump_json(output_file, lineage)
+                print(json.dumps({
+                    "operation": "enrich-lineage",
+                    "output": str(output_file),
+                    "summary": lineage.get("summary", {}),
+                    "policies": lineage.get("policies", {})
+                }, indent=2, ensure_ascii=False))
+                return 0
+
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+            parser.error(f"intelligence operation failed: {exc}")
 
 
 if __name__ == "__main__":
