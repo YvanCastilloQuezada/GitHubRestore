@@ -385,3 +385,110 @@ def test_preserves_static_import_forms_and_type_modes(project_repo):
     summary_by_module = {item["module"]: item for item in summary_records}
     assert summary_by_module["./mixed"]["import_mode"] == "MIXED"
     assert summary_by_module["./mixed"]["imported_names"] == mixed["imported_names"]
+
+def test_project_emits_structured_git_provenance(project_repo):
+    reader = GitObjectReader(project_repo)
+    result = analyze_typescript_project(
+        reader,
+        "HEAD",
+        ["kernel.ts", "regeneration.ts"],
+        COMPILER,
+    )
+
+    assert result["schema"] == "ARE_TYPESCRIPT_PROJECT_0.4"
+    assert result["adapter_schema"] == "ARE_TYPESCRIPT_PROJECT_0.3"
+
+    evidence = result["git_provenance"]
+    assert evidence["schema"] == "ARE_GIT_PROJECT_PROVENANCE_0.1"
+    assert evidence["status"] == "VERIFIED"
+    assert evidence["commit"]["commit"] == result["commit"]
+    assert evidence["commit"]["repository_identity"] == (
+        evidence["repository_identity"]["identity_sha256"]
+    )
+    assert evidence["production_readiness"] == "NO_GREEN"
+
+
+def test_sources_and_support_remain_pinned_when_head_moves(
+    project_repo, monkeypatch
+):
+    reader = GitObjectReader(project_repo)
+    original_commit = reader.resolve_commit("HEAD")
+
+    (project_repo / "kernel.ts").write_text(
+        "export function translate(x: number) { return x + 99; }\\n",
+        encoding="utf-8",
+    )
+    git(project_repo, "add", "kernel.ts")
+    git(project_repo, "commit", "-m", "move HEAD during project analysis")
+    newer_commit = reader.resolve_commit("HEAD")
+
+    git(project_repo, "update-ref", "HEAD", original_commit)
+
+    original_read = reader.read_blobs_at_commit
+    observed_commits = []
+
+    def move_head_after_first_read(commit, paths, *, max_total_bytes=None):
+        observed_commits.append(commit)
+        blobs = original_read(
+            commit,
+            paths,
+            max_total_bytes=max_total_bytes,
+        )
+        if len(observed_commits) == 1:
+            git(project_repo, "update-ref", "HEAD", newer_commit)
+        return blobs
+
+    monkeypatch.setattr(
+        reader,
+        "read_blobs_at_commit",
+        move_head_after_first_read,
+    )
+
+    result = analyze_typescript_project(
+        reader,
+        "HEAD",
+        ["regeneration.ts"],
+        COMPILER,
+        support_paths=["kernel.ts"],
+    )
+
+    assert observed_commits == [original_commit, original_commit]
+    assert result["commit"] == original_commit
+    assert all(
+        item["commit"] == original_commit
+        for item in (
+            result["source_provenance"] + result["support_provenance"]
+        )
+    )
+
+
+def test_rejects_blob_with_mismatched_commit_provenance(
+    project_repo, monkeypatch
+):
+    from dataclasses import replace
+    from are.intelligence.code.project import ProjectAnalysisError
+
+    reader = GitObjectReader(project_repo)
+    original_read = reader.read_blobs_at_commit
+
+    def corrupt_provenance(commit, paths, *, max_total_bytes=None):
+        blobs = original_read(
+            commit,
+            paths,
+            max_total_bytes=max_total_bytes,
+        )
+        return [replace(blobs[0], commit="0" * len(commit))]
+
+    monkeypatch.setattr(
+        reader,
+        "read_blobs_at_commit",
+        corrupt_provenance,
+    )
+
+    with pytest.raises(ProjectAnalysisError, match="Git commit mismatch"):
+        analyze_typescript_project(
+            reader,
+            "HEAD",
+            ["kernel.ts"],
+            COMPILER,
+        )
