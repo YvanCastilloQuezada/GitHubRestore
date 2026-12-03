@@ -42,6 +42,49 @@ def validate_semantic_graph(nodes: list[dict], edges: list[dict]) -> None:
                 f"Edge references missing node: {edge.get('id')}"
             )
 
+        if edge.get("type") == "EXPORTS":
+            if source.get("type") != "FILE":
+                raise ValueError("EXPORTS source must be a FILE")
+            if target.get("type") != "DECLARATION":
+                raise ValueError("EXPORTS target must be a DECLARATION")
+            evidence = edge.get("evidence")
+            if not isinstance(evidence, dict):
+                raise ValueError("EXPORTS edge requires evidence")
+            if not isinstance(evidence.get("exported_name"), str) or not evidence["exported_name"]:
+                raise ValueError("EXPORTS edge requires exported name")
+            if evidence.get("resolution") != "RESOLVED":
+                raise ValueError("EXPORTS edge must have resolved target")
+            if evidence.get("export_kind") not in {
+                "DIRECT_EXPORT", "RE_EXPORT", "STAR_RE_EXPORT", "UNKNOWN"
+            }:
+                raise ValueError("EXPORTS edge has unsupported export kind")
+            continue
+
+        if edge.get("type") == "IMPORTS":
+            if edge.get("status") != "RESOLVED":
+                raise ValueError("IMPORTS edge must have RESOLVED status")
+            if source.get("type") != "FILE":
+                raise ValueError("IMPORTS source must be a FILE")
+            if target.get("type") != "FILE":
+                raise ValueError("IMPORTS target must be a FILE")
+
+            evidence = edge.get("evidence")
+            if not isinstance(evidence, dict):
+                raise ValueError("IMPORTS edge requires evidence")
+
+            module = evidence.get("module")
+            line = evidence.get("line")
+
+            if not isinstance(module, str) or not module.strip():
+                raise ValueError("IMPORTS edge requires a non-empty module")
+            if (
+                not isinstance(line, int)
+                or isinstance(line, bool)
+                or line <= 0
+            ):
+                raise ValueError("IMPORTS edge requires a positive line")
+            continue
+
         if edge.get("type") != "CALLS":
             continue
 
@@ -117,7 +160,7 @@ def validate_semantic_graph(nodes: list[dict], edges: list[dict]) -> None:
 
 
 def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
-    if project.get("schema") != "ARE_TYPESCRIPT_PROJECT_0.1":
+    if project.get("schema") != "ARE_TYPESCRIPT_PROJECT_0.3":
         raise ValueError("Unsupported TypeScript project schema")
 
     commit = project.get("commit")
@@ -127,6 +170,7 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
     nodes: dict[str, dict] = {}
     edges: list[dict] = []
     diagnostics: list[dict] = []
+    support_paths = set(project.get("support_paths", []))
 
     file_nodes: dict[str, str] = {}
     declarations_by_id: dict[str, str] = {}
@@ -233,6 +277,53 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
         source_path = file["path"]
         source_file_id = file_nodes[source_path]
 
+        for exported in file.get("exports", []):
+            target_declaration_id = exported.get("target_declaration_id")
+            target_id = declarations_by_id.get(target_declaration_id)
+            if target_id:
+                if exported["resolution"] != "RESOLVED":
+                    raise ValueError(
+                        "Resolved semantic export has inconsistent resolution state"
+                    )
+                add_edge(
+                    "EXPORTS",
+                    source_file_id,
+                    target_id,
+                    {
+                        "exported_name": exported["exported_name"],
+                        "export_kind": exported["export_kind"],
+                        "target_symbol_id": exported.get("target_symbol_id"),
+                        "resolution": exported["resolution"],
+                    },
+                )
+            else:
+                resolution = exported["resolution"]
+                if resolution == "RESOLVED":
+                    raise ValueError(
+                        "Resolved export target is missing from semantic declarations"
+                    )
+                diagnostic_type = (
+                    "EXPORT_TARGET_UNKNOWN"
+                    if resolution == "UNKNOWN"
+                    else "EXPORT_TARGET_NOT_IN_PROJECT"
+                )
+                diagnostics.append({
+                    "type": diagnostic_type,
+                    "source_path": source_path,
+                    "exported_name": exported["exported_name"],
+                    "target_declaration_id": target_declaration_id,
+                    "target_symbol_id": exported.get("target_symbol_id"),
+                    "resolution": resolution,
+                    "export_kind": exported["export_kind"],
+                })
+
+        if file.get("export_resolution") != "RESOLVED":
+            diagnostics.append({
+                "type": "EXPORT_SURFACE_INCOMPLETE",
+                "source_path": source_path,
+                "status": file.get("export_resolution"),
+            })
+
         for imported in file.get("imports", []):
             target_path = imported.get("resolved_path")
             target_file_id = file_nodes.get(target_path)
@@ -247,6 +338,15 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
                         "line": imported["line"],
                     },
                 )
+            elif target_path in support_paths:
+                diagnostics.append({
+                    "type": "IMPORT_RESOLVED_IN_SUPPORT",
+                    "source_path": source_path,
+                    "support_path": target_path,
+                    "module": imported["module"],
+                    "line": imported["line"],
+                    "status": "RESOLVED_OUTSIDE_SELECTED_SET",
+                })
             else:
                 diagnostics.append({
                     "type": "IMPORT_NOT_IN_PROJECT",
@@ -375,6 +475,7 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
                 and n["resolution"] == "RESOLVED"
             ),
             "unresolved_calls": unresolved_calls,
+            "exports": sum(1 for edge in edges if edge["type"] == "EXPORTS"),
             "edges": len(edges),
         },
         "production_readiness": "NO_GREEN",

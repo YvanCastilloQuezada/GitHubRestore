@@ -122,3 +122,146 @@ def test_node_and_edge_ids_are_unique(semantic_repo):
 
     assert len(node_ids) == len(set(node_ids))
     assert len(edge_ids) == len(set(edge_ids))
+
+
+def test_support_declarations_never_enter_semantic_graph(semantic_repo):
+    reader = GitObjectReader(semantic_repo)
+
+    project = analyze_typescript_project(
+        reader,
+        "HEAD",
+        ["regeneration.ts"],
+        str(COMPILER),
+        support_paths=["kernel.ts"],
+    )
+
+    graph = build_semantic_graph(project)
+
+    file_nodes = [
+        node for node in graph["nodes"]
+        if node["type"] == "FILE"
+    ]
+
+    declaration_nodes = [
+        node for node in graph["nodes"]
+        if node["type"] == "DECLARATION"
+    ]
+
+    assert [node["path"] for node in file_nodes] == [
+        "regeneration.ts"
+    ]
+
+    assert all(
+        node["path"] != "kernel.ts"
+        for node in declaration_nodes
+    )
+
+    assert any(
+        diagnostic["type"] == "IMPORT_RESOLVED_IN_SUPPORT"
+        and diagnostic["support_path"] == "kernel.ts"
+        for diagnostic in graph["diagnostics"]
+    )
+
+
+def test_calls_to_support_declarations_do_not_create_calls_edges(
+    semantic_repo,
+):
+    reader = GitObjectReader(semantic_repo)
+
+    project = analyze_typescript_project(
+        reader,
+        "HEAD",
+        ["regeneration.ts"],
+        str(COMPILER),
+        support_paths=["kernel.ts"],
+    )
+
+    graph = build_semantic_graph(project)
+
+    call_nodes = [
+        node for node in graph["nodes"]
+        if node["type"] == "CALL_SITE"
+        and node["callee"] == "move"
+    ]
+
+    assert len(call_nodes) == 1
+
+    call = call_nodes[0]
+
+    assert call["resolved_declaration_id"] is not None
+    assert call["resolution"] == "TARGET_NOT_IN_PROJECT"
+
+    assert not any(
+        edge["type"] == "CALLS"
+        and edge["source"] == call["id"]
+        for edge in graph["edges"]
+    )
+
+    assert any(
+        diagnostic["type"] == "CALL_TARGET_NOT_RESOLVED"
+        and diagnostic["status"] == "TARGET_NOT_IN_PROJECT"
+        for diagnostic in graph["diagnostics"]
+    )
+
+    assert graph["production_readiness"] == "NO_GREEN"
+
+
+def test_reexport_from_support_preserves_boundary(semantic_repo):
+    (semantic_repo / "barrel.ts").write_text(
+        'export { translate } from "./kernel";\n',
+        encoding="utf-8",
+    )
+
+    git(semantic_repo, "add", "barrel.ts")
+    git(semantic_repo, "commit", "-m", "add selected barrel")
+
+    reader = GitObjectReader(semantic_repo)
+
+    project = analyze_typescript_project(
+        reader,
+        "HEAD",
+        ["barrel.ts"],
+        str(COMPILER),
+        support_paths=["kernel.ts"],
+    )
+
+    exported = project["files"][0]["exports"]
+
+    assert exported
+    assert any(
+        item["resolution"] == "TARGET_NOT_IN_PROJECT"
+        and item["target_declaration_id"] is None
+        for item in exported
+    )
+
+    graph = build_semantic_graph(project)
+
+    assert not any(
+        node.get("path") == "kernel.ts"
+        for node in graph["nodes"]
+    )
+
+    assert any(
+        item["type"] == "EXPORT_TARGET_NOT_IN_PROJECT"
+        for item in graph["diagnostics"]
+    )
+
+
+def test_import_edge_with_non_resolved_status_is_rejected():
+    from are.intelligence.code.semantic_graph import validate_semantic_graph
+
+    nodes = [
+        {"id": "f:source", "type": "FILE"},
+        {"id": "f:target", "type": "FILE"},
+    ]
+    edges = [{
+        "id": "e:import",
+        "type": "IMPORTS",
+        "source": "f:source",
+        "target": "f:target",
+        "status": "PARTIAL",
+        "evidence": {"module": "./target", "line": 3},
+    }]
+
+    with pytest.raises(ValueError, match="IMPORTS edge must have RESOLVED status"):
+        validate_semantic_graph(nodes, edges)
