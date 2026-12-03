@@ -52,15 +52,18 @@ def semantic_repo(tmp_path):
     return repo
 
 
-def analyze(repo):
+def analyze_project(repo):
     reader = GitObjectReader(repo)
-    project = analyze_typescript_project(
+    return analyze_typescript_project(
         reader,
         "HEAD",
         ["kernel.ts", "regeneration.ts"],
         str(COMPILER),
     )
-    return build_semantic_graph(project)
+
+
+def analyze(repo):
+    return build_semantic_graph(analyze_project(repo))
 
 
 def test_graph_has_expected_schema(semantic_repo):
@@ -265,3 +268,81 @@ def test_import_edge_with_non_resolved_status_is_rejected():
 
     with pytest.raises(ValueError, match="IMPORTS edge must have RESOLVED status"):
         validate_semantic_graph(nodes, edges)
+
+
+def test_graph_preserves_verified_git_provenance(semantic_repo):
+    project = analyze_project(semantic_repo)
+    graph = build_semantic_graph(project)
+
+    assert graph["git_provenance"] == project["git_provenance"]
+    assert graph["git_provenance"]["status"] == "VERIFIED"
+    assert graph["git_provenance"]["production_readiness"] == "NO_GREEN"
+    assert (
+        graph["git_provenance"]["commit"]["commit"]
+        == graph["commit"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        (
+            lambda project: project.update(
+                schema="ARE_TYPESCRIPT_PROJECT_0.3"
+            ),
+            "Unsupported TypeScript project schema",
+        ),
+        (
+            lambda project: project.pop("git_provenance"),
+            "Verified Git provenance is required",
+        ),
+        (
+            lambda project: project["git_provenance"].update(
+                status="UNVERIFIED"
+            ),
+            "not VERIFIED",
+        ),
+        (
+            lambda project: project["git_provenance"].update(
+                production_readiness="GREEN"
+            ),
+            "must remain NO_GREEN",
+        ),
+        (
+            lambda project: project["git_provenance"]["commit"].update(
+                commit="0" * 40
+            ),
+            "does not match project commit",
+        ),
+        (
+            lambda project: project["git_provenance"]["commit"].update(
+                repository_identity="0" * 64
+            ),
+            "repository identity mismatch",
+        ),
+        (
+            lambda project: project["git_provenance"][
+                "repository_identity"
+            ].update(identity_sha256="invalid"),
+            "Invalid Git repository identity hash",
+        ),
+        (
+            lambda project: project["git_provenance"]["commit"].update(
+                parents=["invalid"]
+            ),
+            "Invalid Git parent commit ID",
+        ),
+    ],
+)
+def test_graph_rejects_invalid_git_provenance(
+    semantic_repo,
+    mutation,
+    message,
+):
+    from copy import deepcopy
+
+    project = deepcopy(analyze_project(semantic_repo))
+    mutation(project)
+
+    with pytest.raises(ValueError, match=message):
+        build_semantic_graph(project)

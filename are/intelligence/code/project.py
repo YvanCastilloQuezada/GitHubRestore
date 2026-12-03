@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from .git_reader import GitObjectReader, GitReadError
+from .git_provenance import GitProvenanceValidator, GitProvenanceError
 
 
 class ProjectAnalysisError(ValueError):
@@ -190,22 +191,55 @@ def analyze_typescript_project(
         raise ProjectAnalysisError(f"Compiler not found: {compiler}")
 
     try:
-        selected_blobs = reader.read_blobs(
-            revision,
+        validator = GitProvenanceValidator(
+            reader.repository,
+            timeout=reader.timeout,
+        )
+        if Path(reader.repository).resolve() != Path(validator.repository).resolve():
+            raise ProjectAnalysisError(
+                "Git reader and provenance repository mismatch"
+            )
+        if getattr(reader, "_git_env", {}).get("GIT_NO_REPLACE_OBJECTS") != "1":
+            raise ProjectAnalysisError(
+                "Git reader does not disable replace objects"
+            )
+
+        # Resolve the caller's movable revision once. All reads use this SHA.
+        commit = reader.resolve_commit(revision)
+        validated_commit = validator.resolve_commit(commit)
+        if validated_commit != commit:
+            raise ProjectAnalysisError(
+                "Git reader and provenance commit mismatch"
+            )
+
+        commit_record = validator.inspect_commit(commit)
+        if commit_record.commit != commit:
+            raise ProjectAnalysisError(
+                "Git provenance returned a different commit"
+            )
+        if commit_record.repository_identity != validator.identity.identity_sha256:
+            raise ProjectAnalysisError(
+                "Git commit repository identity mismatch"
+            )
+
+        selected_blobs = reader.read_blobs_at_commit(
+            commit,
             paths,
             max_total_bytes=max_total_bytes,
         )
         support_blobs = (
-            reader.read_blobs(
-                revision,
+            reader.read_blobs_at_commit(
+                commit,
                 support_paths,
                 max_total_bytes=max_support_bytes,
             )
             if support_paths
             else []
         )
-    except GitReadError as exc:
+    except (GitReadError, GitProvenanceError) as exc:
         raise ProjectAnalysisError(str(exc)) from exc
+
+    expected_repository = str(Path(reader.repository).resolve())
 
     def decode_blobs(blobs, label):
         contents = {}
@@ -213,6 +247,14 @@ def analyze_typescript_project(
         total_bytes = 0
 
         for blob in blobs:
+            if blob.repository != expected_repository:
+                raise ProjectAnalysisError(
+                    f"Git repository mismatch in {label}: {blob.path}"
+                )
+            if blob.commit != commit:
+                raise ProjectAnalysisError(
+                    f"Git commit mismatch in {label}: {blob.path}"
+                )
             if not blob.path.endswith(allowed_extensions):
                 raise ProjectAnalysisError(
                     f"Unsupported TypeScript {label}: {blob.path}"
@@ -285,8 +327,18 @@ def analyze_typescript_project(
 
     _validate_adapter_result(result, set(files))
 
-    result["repository"] = str(reader.repository)
-    result["commit"] = reader.resolve_commit(revision)
+    adapter_schema = result["schema"]
+    result["schema"] = "ARE_TYPESCRIPT_PROJECT_0.4"
+    result["adapter_schema"] = adapter_schema
+    result["repository"] = expected_repository
+    result["commit"] = commit
+    result["git_provenance"] = {
+        "schema": "ARE_GIT_PROJECT_PROVENANCE_0.1",
+        "status": "VERIFIED",
+        "repository_identity": validator.identity.evidence(),
+        "commit": commit_record.evidence(),
+        "production_readiness": "NO_GREEN",
+    }
     result["source_provenance"] = provenance
     result["support_paths"] = sorted(support_files)
     result["support_provenance"] = support_provenance

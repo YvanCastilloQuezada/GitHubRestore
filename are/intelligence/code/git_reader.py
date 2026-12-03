@@ -77,6 +77,8 @@ class GitObjectReader:
         self.max_total_bytes = max_total_bytes
         self.max_tree_entries = max_tree_entries
         self.max_tree_bytes = max_tree_bytes
+        self._git_env = os.environ.copy()
+        self._git_env["GIT_NO_REPLACE_OBJECTS"] = "1"
 
         if not self.repository.exists():
             raise GitReadError(f"Repository does not exist: {self.repository}")
@@ -93,6 +95,7 @@ class GitObjectReader:
                 stderr=subprocess.PIPE,
                 timeout=self.timeout,
                 check=False,
+                env=self._git_env,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise GitReadError(str(exc)) from exc
@@ -139,6 +142,9 @@ class GitObjectReader:
 
     def list_tree(self, revision: str) -> list[TreeEntry]:
         commit = self.resolve_commit(revision)
+        return self._list_tree_commit(commit)
+
+    def _list_tree_commit(self, commit: str) -> list[TreeEntry]:
 
         command = [
             "git",
@@ -193,6 +199,7 @@ class GitObjectReader:
                     stdout=subprocess.PIPE,
                     stderr=stderr_file,
                     bufsize=0,
+                    env=self._git_env,
                 )
 
                 if process.stdout is None:
@@ -308,6 +315,35 @@ class GitObjectReader:
         max_total_bytes: int | None = None,
     ) -> list[SourceBlob]:
         commit = self.resolve_commit(revision)
+        return self.read_blobs_at_commit(
+            commit, paths, max_total_bytes=max_total_bytes
+        )
+
+    def read_blobs_at_commit(
+        self,
+        commit: str,
+        paths: list[str],
+        *,
+        max_total_bytes: int | None = None,
+    ) -> list[SourceBlob]:
+        """Read blobs from a full immutable commit object ID."""
+        if (
+            not isinstance(commit, str)
+            or len(commit) not in (40, 64)
+            or any(char not in "0123456789abcdef" for char in commit)
+        ):
+            raise GitReadError("A full lowercase commit object ID is required")
+        return self._read_blobs_commit(
+            commit, paths, max_total_bytes=max_total_bytes
+        )
+
+    def _read_blobs_commit(
+        self,
+        commit: str,
+        paths: list[str],
+        *,
+        max_total_bytes: int | None = None,
+    ) -> list[SourceBlob]:
 
         if max_total_bytes is not None and (
             isinstance(max_total_bytes, bool)
@@ -331,7 +367,7 @@ class GitObjectReader:
         if len(paths) != len(set(paths)):
             raise GitReadError("Duplicate source paths are not allowed")
 
-        entries = self.list_tree(commit)
+        entries = self._list_tree_commit(commit)
         by_path = {entry.path: entry for entry in entries}
 
         results = []
