@@ -9,72 +9,288 @@ function main() {
   const input = JSON.parse(fs.readFileSync(0, "utf8"));
 
   const root = "/are-virtual";
-  const files = new Map();
+  const selectedFiles = new Map();
+  const supportFiles = new Map();
+  const compilerFiles = new Map();
+  const selectedPaths = new Set();
+  const supportPaths = new Set();
 
-  for (const [name, content] of Object.entries(input.files)) {
-    const absolute = path.posix.join(root, name);
-    files.set(path.posix.normalize(absolute), content);
+  function resolveInputPath(name, kind) {
+    if (typeof name !== "string" || name.length === 0) {
+      throw new Error("Invalid " + kind + " path");
+    }
+
+    if (name.includes("\0") || name.startsWith("/")) {
+      throw new Error("Unsafe " + kind + " path: " + name);
+    }
+
+    const segments = name.split("/");
+
+    if (segments.some(
+      (part) => part === "" || part === "." || part === ".."
+    )) {
+      throw new Error("Unsafe " + kind + " path: " + name);
+    }
+
+    return path.posix.join(root, ...segments);
   }
 
-  const options = {
-    target: ts.ScriptTarget.Latest,
-    module: ts.ModuleKind.CommonJS,
-    moduleResolution: ts.ModuleResolutionKind.Node10,
-    strict: true,
-    skipLibCheck: true,
-    noEmit: true,
+  function loadInputFiles(source, kind, destination, pathSet) {
+    if (
+      source === null ||
+      typeof source !== "object" ||
+      Array.isArray(source)
+    ) {
+      throw new Error("Invalid " + kind + " files collection");
+    }
+
+    for (const [name, content] of Object.entries(source)) {
+      if (typeof content !== "string") {
+        throw new Error("Invalid content for " + kind + " file: " + name);
+      }
+
+      const absolute = resolveInputPath(name, kind);
+
+      if (pathSet.has(absolute)) {
+        throw new Error("Duplicate normalized " + kind + " path: " + name);
+      }
+
+      if (compilerFiles.has(absolute)) {
+        throw new Error("Selected/support file overlap: " + name);
+      }
+
+      pathSet.add(absolute);
+      destination.set(absolute, content);
+      compilerFiles.set(absolute, content);
+    }
+  }
+
+  if (
+    !input ||
+    typeof input !== "object" ||
+    Array.isArray(input)
+  ) {
+    throw new Error("Invalid adapter input");
+  }
+
+  loadInputFiles(
+    input.files || {},
+    "selected",
+    selectedFiles,
+    selectedPaths
+  );
+
+  if (selectedFiles.size === 0) {
+    throw new Error("No selected source files");
+  }
+
+  loadInputFiles(
+    input.support_files || {},
+    "support",
+    supportFiles,
+    supportPaths
+  );
+
+  const requestedOptions = input.compiler_options || {};
+
+  const enumValue = (value, values, label) => {
+    if (value === undefined) return undefined;
+    if (!Object.prototype.hasOwnProperty.call(values, value)) {
+      throw new Error("Unsupported TypeScript " + label + ": " + value);
+    }
+    return values[value];
   };
+
+  const options = {
+    target: enumValue(requestedOptions.target, {
+      ES5: ts.ScriptTarget.ES5,
+      ES2015: ts.ScriptTarget.ES2015,
+      ES2017: ts.ScriptTarget.ES2017,
+      ES2020: ts.ScriptTarget.ES2020,
+      ES2022: ts.ScriptTarget.ES2022,
+      ESNext: ts.ScriptTarget.ESNext,
+      Latest: ts.ScriptTarget.Latest,
+    }, "target") ?? ts.ScriptTarget.Latest,
+
+    module: enumValue(requestedOptions.module, {
+      CommonJS: ts.ModuleKind.CommonJS,
+      ESNext: ts.ModuleKind.ESNext,
+      ES2020: ts.ModuleKind.ES2020,
+      Node16: ts.ModuleKind.Node16,
+      NodeNext: ts.ModuleKind.NodeNext,
+      Preserve: ts.ModuleKind.Preserve,
+    }, "module") ?? ts.ModuleKind.CommonJS,
+
+    moduleResolution: enumValue(requestedOptions.moduleResolution, {
+      Classic: ts.ModuleResolutionKind.Classic,
+      Node10: ts.ModuleResolutionKind.Node10,
+      Node16: ts.ModuleResolutionKind.Node16,
+      NodeNext: ts.ModuleResolutionKind.NodeNext,
+      Bundler: ts.ModuleResolutionKind.Bundler,
+    }, "moduleResolution") ?? ts.ModuleResolutionKind.Node10,
+
+    strict: requestedOptions.strict ?? true,
+    skipLibCheck: requestedOptions.skipLibCheck ?? true,
+    noEmit: requestedOptions.noEmit ?? true,
+  };
+
+  if (requestedOptions.baseUrl !== undefined) {
+    const base = requestedOptions.baseUrl;
+    const normalizedBase = base.replace(/\\/g, "/");
+    const isWindowsAbsolute = /^[A-Za-z]:/.test(normalizedBase);
+
+    if (
+      path.posix.isAbsolute(normalizedBase) ||
+      isWindowsAbsolute ||
+      normalizedBase.includes("\0") ||
+      normalizedBase.split("/").includes("..")
+    ) {
+      throw new Error("compiler_options.baseUrl must be a safe relative path");
+    }
+    options.baseUrl = path.posix.resolve(root, normalizedBase);
+  }
+
+  if (requestedOptions.paths !== undefined) {
+    options.paths = requestedOptions.paths;
+    if (options.baseUrl === undefined) {
+      options.baseUrl = root;
+    }
+  }
 
   const host = ts.createCompilerHost(options);
   const originalGetSourceFile = host.getSourceFile.bind(host);
   const originalFileExists = host.fileExists.bind(host);
   const originalReadFile = host.readFile.bind(host);
+  const originalDirectoryExists = host.directoryExists
+    ? host.directoryExists.bind(host)
+    : () => false;
 
-  host.fileExists = (name) =>
-    files.has(path.posix.normalize(name)) || originalFileExists(name);
+  // Only TypeScript's own standard library may be read from disk.
+  // Project and dependency files must come from the explicit Git inputs.
+  const compilerLibDir = path.resolve(
+    path.dirname(ts.getDefaultLibFilePath(options))
+  );
 
-  host.readFile = (name) =>
-    files.get(path.posix.normalize(name)) ?? originalReadFile(name);
+  function isCompilerLibFile(name) {
+    const absolute = path.resolve(name);
+    const relative = path.relative(compilerLibDir, absolute);
+    return relative !== "" &&
+      !relative.startsWith(".." + path.sep) &&
+      relative !== ".." &&
+      !path.isAbsolute(relative);
+  }
+
+  function normalizeVirtual(name) {
+    return path.posix.normalize(name);
+  }
+
+  function isVirtualDirectory(name) {
+    const directory = normalizeVirtual(name).replace(/\/$/, "");
+    const prefix = directory + "/";
+    for (const file of compilerFiles.keys()) {
+      if (file.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
+  host.getCurrentDirectory = () => root;
+  host.fileExists = (name) => {
+    const normalized = normalizeVirtual(name);
+    if (compilerFiles.has(normalized)) return true;
+    return isCompilerLibFile(name) && originalFileExists(name);
+  };
+
+  host.readFile = (name) => {
+    const normalized = normalizeVirtual(name);
+    if (compilerFiles.has(normalized)) return compilerFiles.get(normalized);
+    return isCompilerLibFile(name) ? originalReadFile(name) : undefined;
+  };
 
   host.getSourceFile = (name, languageVersion, ...rest) => {
-    const normalized = path.posix.normalize(name);
-    if (files.has(normalized)) {
+    const normalized = normalizeVirtual(name);
+    if (compilerFiles.has(normalized)) {
       return ts.createSourceFile(
         normalized,
-        files.get(normalized),
+        compilerFiles.get(normalized),
         languageVersion,
         true
       );
     }
-    return originalGetSourceFile(name, languageVersion, ...rest);
+    if (isCompilerLibFile(name)) {
+      return originalGetSourceFile(name, languageVersion, ...rest);
+    }
+    return undefined;
   };
 
-
-  function resolveInternalModule(moduleName, containingFile) {
-    if (!moduleName.startsWith(".")) return null;
-
-    const base = path.posix.resolve(
-      path.posix.dirname(containingFile),
-      moduleName
+  host.directoryExists = (name) => {
+    if (isVirtualDirectory(name)) return true;
+    const absolute = path.resolve(name);
+    const relative = path.relative(compilerLibDir, absolute);
+    return (
+      (relative === "" ||
+        (!relative.startsWith(".." + path.sep) &&
+          relative !== ".." &&
+          !path.isAbsolute(relative))) &&
+      originalDirectoryExists(name)
     );
+  };
 
-    const candidates = [
-      base,
-      base + ".ts",
-      base + ".tsx",
-      base + ".d.ts",
-      base + ".mts",
-      base + ".cts",
-      path.posix.join(base, "index.ts"),
-      path.posix.join(base, "index.tsx"),
-    ];
+  host.getDirectories = (name) => {
+    const directory = normalizeVirtual(name).replace(/\/$/, "");
+    const prefix = directory + "/";
+    const children = new Set();
 
-    for (const candidate of candidates) {
-      const normalized = path.posix.normalize(candidate);
-      if (files.has(normalized)) return normalized;
+    for (const file of compilerFiles.keys()) {
+      if (!file.startsWith(prefix)) continue;
+      const remainder = file.slice(prefix.length);
+      const child = remainder.split("/")[0];
+      if (child && remainder.includes("/")) {
+        children.add(path.posix.join(directory, child));
+      }
     }
 
-    return null;
+    return [...children];
+  };
+
+  host.realpath = (name) => {
+    const normalized = normalizeVirtual(name);
+
+    // Solo canonicalizar rutas pertenecientes al filesystem virtual ARE.
+    // Las rutas externas no deben convertirse en rutas virtuales.
+    if (
+      normalized === root ||
+      normalized.startsWith(root + "/")
+    ) {
+      return normalized;
+    }
+
+    // La biblioteca estándar de TypeScript es la única ruta física permitida.
+    if (isCompilerLibFile(name)) {
+      return path.resolve(name);
+    }
+
+    // Conservar intacta cualquier ruta ajena al entorno permitido.
+    return name;
+  };
+
+  // paths aliases and relative imports are resolved by TypeScript itself,
+  // but only against the isolated virtual host.
+  function resolveVirtualModule(moduleName, containingFile) {
+    const result = ts.resolveModuleName(
+      moduleName,
+      containingFile,
+      options,
+      host
+    ).resolvedModule;
+
+    if (!result) return null;
+
+    const normalized = normalizeVirtual(result.resolvedFileName);
+
+    // A module is internal only if its bytes were explicitly supplied.
+    if (!compilerFiles.has(normalized)) return null;
+
+    return normalized;
   }
 
   function extensionOf(fileName) {
@@ -87,7 +303,7 @@ function main() {
 
   host.resolveModuleNames = (moduleNames, containingFile) =>
     moduleNames.map((moduleName) => {
-      const resolved = resolveInternalModule(moduleName, containingFile);
+      const resolved = resolveVirtualModule(moduleName, containingFile);
       if (!resolved) return undefined;
 
       return {
@@ -97,8 +313,7 @@ function main() {
       };
     });
 
-
-  const rootNames = [...files.keys()];
+  const rootNames = [...compilerFiles.keys()];
   const program = ts.createProgram({ rootNames, options, host });
   const checker = program.getTypeChecker();
 
@@ -309,9 +524,260 @@ function main() {
     return id;
   }
 
+  function hasExportModifier(declaration) {
+    let current = declaration;
+    while (current && !ts.isSourceFile(current)) {
+      if (
+        current !== declaration &&
+        (ts.isClassLike(current) || ts.isModuleDeclaration(current))
+      ) return false;
+      if (
+        current.modifiers &&
+        current.modifiers.some(
+          (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword
+        )
+      ) return true;
+      current = current.parent;
+    }
+    return false;
+  }
+
+  function resolveAliasedSymbol(symbol) {
+    const visited = new Set();
+    let current = symbol;
+
+    while (
+      current &&
+      (current.flags & ts.SymbolFlags.Alias) &&
+      !visited.has(current)
+    ) {
+      visited.add(current);
+      let next;
+      try {
+        next = checker.getAliasedSymbol(current);
+      } catch (_) {
+        return null;
+      }
+      if (!next || next === current) return null;
+      current = next;
+    }
+
+    return current || null;
+  }
+
+  function sameResolvedSymbol(left, right) {
+    const resolvedLeft = resolveAliasedSymbol(left);
+    const resolvedRight = resolveAliasedSymbol(right);
+    return Boolean(
+      resolvedLeft &&
+      resolvedRight &&
+      resolvedLeft === resolvedRight
+    );
+  }
+
+  function exportKindFor(
+    sourceFile,
+    declaration,
+    exportedName,
+    targetSymbol
+  ) {
+    if (
+      declaration.getSourceFile() === sourceFile &&
+      hasExportModifier(declaration)
+    ) {
+      return "DIRECT_EXPORT";
+    }
+
+    let explicitMatch = false;
+    let starMatch = false;
+
+    for (const statement of sourceFile.statements) {
+      if (
+        !ts.isExportDeclaration(statement) ||
+        !statement.moduleSpecifier
+      ) {
+        continue;
+      }
+
+      if (
+        statement.exportClause &&
+        ts.isNamedExports(statement.exportClause)
+      ) {
+        for (const element of statement.exportClause.elements) {
+          if (element.name.text !== exportedName) continue;
+
+          let bindingSymbol = null;
+          try {
+            bindingSymbol = checker.getSymbolAtLocation(element.name);
+          } catch (_) {
+            bindingSymbol = null;
+          }
+
+          if (sameResolvedSymbol(bindingSymbol, targetSymbol)) {
+            explicitMatch = true;
+          }
+        }
+        continue;
+      }
+
+      if (!statement.exportClause) {
+        let moduleSymbol = null;
+        try {
+          moduleSymbol = checker.getSymbolAtLocation(
+            statement.moduleSpecifier
+          );
+        } catch (_) {
+          moduleSymbol = null;
+        }
+
+        if (!moduleSymbol) continue;
+
+        let moduleExports;
+        try {
+          moduleExports = checker.getExportsOfModule(moduleSymbol);
+        } catch (_) {
+          continue;
+        }
+
+        for (const moduleExport of moduleExports) {
+          if (moduleExport.getName() !== exportedName) continue;
+
+          if (sameResolvedSymbol(moduleExport, targetSymbol)) {
+            starMatch = true;
+          }
+        }
+      }
+    }
+
+    if (explicitMatch) return "RE_EXPORT";
+    if (starMatch) return "STAR_RE_EXPORT";
+    return "UNKNOWN";
+  }
+
+  function collectModuleExports(sourceFile) {
+    const exports = [];
+    let exportResolution = "RESOLVED";
+
+    // An export declaration whose module cannot be resolved makes the
+    // export surface incomplete, even when TypeScript exposes no symbols.
+    for (const statement of sourceFile.statements) {
+      if (
+        ts.isExportDeclaration(statement) &&
+        statement.moduleSpecifier
+      ) {
+        const moduleName = statement.moduleSpecifier.text;
+        const resolved = resolveVirtualModule(
+          moduleName,
+          sourceFile.fileName
+        );
+
+        if (!resolved) {
+          exportResolution = "PARTIAL";
+        }
+      }
+    }
+
+    if (!sourceFile.symbol) {
+      return {
+        exports,
+        export_resolution: exportResolution === "PARTIAL"
+          ? "PARTIAL"
+          : sourceFile.externalModuleIndicator
+            ? "UNKNOWN"
+            : "RESOLVED",
+      };
+    }
+
+    let exportedSymbols;
+    try {
+      exportedSymbols = checker.getExportsOfModule(sourceFile.symbol);
+    } catch (_) {
+      return {
+        exports,
+        export_resolution: exportResolution === "PARTIAL"
+          ? "PARTIAL"
+          : "UNKNOWN",
+      };
+    }
+
+    for (const exportedSymbol of exportedSymbols) {
+      const exportedName = exportedSymbol.getName();
+      let targetSymbol = exportedSymbol;
+
+      if (exportedSymbol.flags & ts.SymbolFlags.Alias) {
+        try {
+          targetSymbol = checker.getAliasedSymbol(exportedSymbol);
+        } catch (_) {
+          exports.push({
+            exported_name: exportedName,
+            export_kind: "UNKNOWN",
+            target_declaration_id: null,
+            target_symbol_id: null,
+            resolution: "UNKNOWN",
+          });
+          exportResolution = "PARTIAL";
+          continue;
+        }
+      }
+
+      const seenDeclarationIds = new Set();
+      const targetDeclarations = [];
+
+      for (const rawDeclaration of targetSymbol.declarations || []) {
+        const declaration = canonicalDeclaration(rawDeclaration);
+        const declarationId = declarationIdentity(declaration).declaration_id;
+
+        if (seenDeclarationIds.has(declarationId)) continue;
+        seenDeclarationIds.add(declarationId);
+        targetDeclarations.push(declaration);
+      }
+
+      if (!targetDeclarations.length) {
+        exports.push({
+          exported_name: exportedName,
+          export_kind: "UNKNOWN",
+          target_declaration_id: null,
+          target_symbol_id: symbolIdFor(targetSymbol),
+          resolution: "UNKNOWN",
+        });
+        exportResolution = "PARTIAL";
+        continue;
+      }
+
+      for (const declaration of targetDeclarations) {
+        const targetFile = path.posix.normalize(
+          declaration.getSourceFile().fileName
+        );
+        const inSelectedProject = selectedPaths.has(targetFile);
+        const identity = inSelectedProject
+          ? declarationIdentity(declaration)
+          : null;
+
+        exports.push({
+          exported_name: exportedName,
+          export_kind: exportKindFor(
+            sourceFile,
+            declaration,
+            exportedName,
+            targetSymbol
+          ),
+          target_declaration_id: identity
+            ? identity.declaration_id
+            : null,
+          target_symbol_id: symbolIdFor(targetSymbol),
+          resolution: inSelectedProject
+            ? "RESOLVED"
+            : "TARGET_NOT_IN_PROJECT",
+        });
+      }
+    }
+
+    return { exports, export_resolution: exportResolution };
+  }
+
 
   const output = {
-    schema: "ARE_TYPESCRIPT_PROJECT_0.1",
+    schema: "ARE_TYPESCRIPT_PROJECT_0.3",
     parser: "typescript.compiler-api",
     parser_version: ts.version,
     files: [],
@@ -319,7 +785,7 @@ function main() {
   };
 
   for (const sourceFile of program.getSourceFiles()) {
-    if (!files.has(path.posix.normalize(sourceFile.fileName))) continue;
+    if (!selectedPaths.has(path.posix.normalize(sourceFile.fileName))) continue;
 
     const declarations = [];
     const imports = [];
@@ -407,10 +873,80 @@ function main() {
       if (ts.isImportDeclaration(node)) {
         const moduleName = node.moduleSpecifier.text;
         const clause = node.importClause;
-        const resolved = resolveInternalModule(
+        const resolved = resolveVirtualModule(
           moduleName,
           sourceFile.fileName
         );
+
+        const importedNames = [];
+        const importModes = [];
+
+        if (clause) {
+          if (clause.name) {
+            importedNames.push({
+              imported: "default",
+              alias: clause.name.text,
+              mode: clause.isTypeOnly ? "TYPE_ONLY" : "RUNTIME",
+            });
+            importModes.push(
+              clause.isTypeOnly ? "TYPE_ONLY" : "RUNTIME"
+            );
+          }
+
+          if (clause.namedBindings &&
+              ts.isNamespaceImport(clause.namedBindings)) {
+            importedNames.push({
+              imported: "*",
+              alias: clause.namedBindings.name.text,
+              mode: clause.isTypeOnly ? "TYPE_ONLY" : "RUNTIME",
+            });
+            importModes.push(
+              clause.isTypeOnly ? "TYPE_ONLY" : "RUNTIME"
+            );
+          }
+
+          if (clause.namedBindings &&
+              ts.isNamedImports(clause.namedBindings)) {
+            for (const element of clause.namedBindings.elements) {
+              const mode = clause.isTypeOnly || element.isTypeOnly
+                ? "TYPE_ONLY"
+                : "RUNTIME";
+
+              importedNames.push({
+                imported: element.propertyName
+                  ? element.propertyName.text
+                  : element.name.text,
+                alias: element.name.text,
+                mode,
+              });
+              importModes.push(mode);
+            }
+          }
+        }
+
+        const importForm = !clause
+          ? "SIDE_EFFECT"
+          : clause.name
+            ? (
+                clause.namedBindings &&
+                ts.isNamedImports(clause.namedBindings)
+                  ? "DEFAULT_NAMED"
+                  : clause.namedBindings &&
+                    ts.isNamespaceImport(clause.namedBindings)
+                    ? "DEFAULT_NAMESPACE"
+                    : "DEFAULT"
+              )
+            : clause.namedBindings &&
+              ts.isNamespaceImport(clause.namedBindings)
+              ? "NAMESPACE"
+              : "NAMED";
+
+        const uniqueModes = [...new Set(importModes)];
+        const importMode = uniqueModes.length === 0
+          ? "RUNTIME"
+          : uniqueModes.length === 1
+            ? uniqueModes[0]
+            : "MIXED";
 
         imports.push({
           module: moduleName,
@@ -421,15 +957,9 @@ function main() {
           line: sourceFile.getLineAndCharacterOfPosition(
             node.getStart(sourceFile)
           ).line + 1,
-          imported_names: clause && clause.namedBindings &&
-            ts.isNamedImports(clause.namedBindings)
-            ? clause.namedBindings.elements.map((e) => ({
-                imported: e.propertyName
-                  ? e.propertyName.text
-                  : e.name.text,
-                alias: e.name.text,
-              }))
-            : [],
+          import_form: importForm,
+          import_mode: importMode,
+          imported_names: importedNames,
         });
       }
 
@@ -509,9 +1039,13 @@ function main() {
 
     visit(sourceFile);
 
+    const moduleExports = collectModuleExports(sourceFile);
+
     output.files.push({
       path: path.posix.relative(root, sourceFile.fileName),
       symbols: declarations,
+      exports: moduleExports.exports,
+      export_resolution: moduleExports.export_resolution,
       imports,
       calls,
       parse_diagnostics: sourceFile.parseDiagnostics.map((d) => ({
@@ -522,7 +1056,7 @@ function main() {
   }
 
   output.diagnostics = ts.getPreEmitDiagnostics(program)
-    .filter((d) => d.file && files.has(path.posix.normalize(d.file.fileName)))
+    .filter((d) => d.file && selectedPaths.has(path.posix.normalize(d.file.fileName)))
     .map((d) => ({
       code: d.code,
       category: ts.DiagnosticCategory[d.category],
