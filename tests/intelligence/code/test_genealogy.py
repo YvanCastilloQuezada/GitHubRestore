@@ -1,6 +1,6 @@
 import pytest
 
-from are.intelligence.code.genealogy import compare_semantic_graphs
+from are.intelligence.code.genealogy import _compare_semantic_graphs_unchecked as compare_semantic_graphs
 
 
 def declaration(

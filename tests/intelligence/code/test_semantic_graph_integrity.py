@@ -90,3 +90,42 @@ def test_rejects_duplicate_node_identity():
 
     with pytest.raises(ValueError, match="duplicate node"):
         validate_semantic_graph(nodes, edges)
+
+def test_rejects_unknown_call_resolution_state():
+    nodes, _ = fixture_graph()
+    nodes[1]["resolution"] = "OVERLOAD_SET"
+
+    with pytest.raises(ValueError, match="unsupported resolution"):
+        validate_semantic_graph(nodes, [])
+
+
+def test_rejects_target_not_in_project_without_identity():
+    nodes, _ = fixture_graph()
+    nodes[1]["resolution"] = "TARGET_NOT_IN_PROJECT"
+    nodes[1]["resolved_declaration_id"] = None
+
+    with pytest.raises(ValueError, match="requires declaration identity"):
+        validate_semantic_graph(nodes, [])
+
+
+def test_rejects_unresolved_call_with_declaration_identity():
+    nodes, _ = fixture_graph()
+    nodes[1]["resolution"] = "UNRESOLVED"
+
+    with pytest.raises(ValueError, match="cannot have declaration identity"):
+        validate_semantic_graph(nodes, [])
+
+
+def test_accepts_target_not_in_project_with_identity():
+    nodes, _ = fixture_graph()
+    nodes[1]["resolution"] = "TARGET_NOT_IN_PROJECT"
+
+    validate_semantic_graph(nodes, [])
+
+
+def test_accepts_unresolved_call_without_identity():
+    nodes, _ = fixture_graph()
+    nodes[1]["resolution"] = "UNRESOLVED"
+    nodes[1]["resolved_declaration_id"] = None
+
+    validate_semantic_graph(nodes, [])
