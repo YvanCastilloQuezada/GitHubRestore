@@ -6,9 +6,12 @@ production readiness. It does not infer runtime behavior or Git ancestry.
 from __future__ import annotations
 
 import hashlib
+import copy
 import json
 from collections import defaultdict, deque
 from typing import Any
+
+from .git_provenance import GitProvenanceValidator, GitProvenanceError
 
 SEMANTIC_GRAPH_SCHEMA = "ARE_CODE_SEMANTIC_GRAPH_0.2"
 GENEALOGY_TRACE_SCHEMA = "ARE_CODE_GENEALOGY_TRACE_0.1"
@@ -342,7 +345,7 @@ def validate_discovery_inputs(
     return node_map, edge_list, genealogy_index, genealogy_status
 
 
-def discover_capabilities(
+def _discover_capabilities_unchecked(
     graph: dict[str, Any],
     genealogy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -768,6 +771,63 @@ def discover_capabilities(
         },
         "production_readiness": "NO_GREEN",
     }
+
+
+def discover_capabilities(
+    graph: dict[str, Any],
+    genealogy: dict[str, Any] | None = None,
+    *,
+    provenance_validator: GitProvenanceValidator,
+) -> dict[str, Any]:
+    """Discover candidates only from graph and genealogy evidence revalidated in Git."""
+    from .genealogy import _validate_graph_git_provenance
+
+    _validate_graph_git_provenance(graph, provenance_validator)
+    graph_commit = graph["commit"]
+    graph_identity = provenance_validator.identity.identity_sha256
+
+    if genealogy is not None:
+        if not isinstance(genealogy, dict):
+            raise ValueError("Genealogy trace must be an object")
+        commits = genealogy.get("commits")
+        if not isinstance(commits, list) or len(commits) < 2:
+            raise GitProvenanceError("Genealogy requires a validated commit sequence")
+        if commits[-1] != graph_commit:
+            raise GitProvenanceError("Genealogy final commit does not match capability graph")
+        if genealogy.get("repository_identity") != graph_identity:
+            raise GitProvenanceError("Genealogy repository identity mismatch")
+        actual_sequence = provenance_validator.validate_sequence(commits)
+        canonical_commits = [item["commit"] for item in actual_sequence["commits"]]
+        if commits != canonical_commits:
+            raise GitProvenanceError("Genealogy commits are not canonical full object IDs")
+        if genealogy.get("git_sequence_provenance") != actual_sequence:
+            raise GitProvenanceError("Genealogy sequence evidence does not match Git")
+        if genealogy.get("git_commit_provenance") != actual_sequence["commits"]:
+            raise GitProvenanceError("Genealogy commit evidence does not match Git")
+
+    result = _discover_capabilities_unchecked(graph, genealogy)
+    graph_provenance = graph["git_provenance"]
+    genealogy_provenance = (
+        genealogy["git_sequence_provenance"] if genealogy is not None else None
+    )
+
+    result["git_provenance"] = copy.deepcopy(graph_provenance)
+    result["repository_identity"] = graph_identity
+    result["genealogy_git_sequence_provenance"] = copy.deepcopy(
+        genealogy_provenance
+    )
+
+    for candidate in result["candidates"]:
+        candidate["git_provenance"] = copy.deepcopy(graph_provenance)
+        candidate["repository_identity"] = graph_identity
+        candidate["genealogy_git_sequence_provenance"] = copy.deepcopy(
+            genealogy_provenance
+        )
+        candidate["production_readiness"] = "NO_GREEN"
+    result["production_readiness"] = "NO_GREEN"
+    return result
+
+
 
 
 # Explicit alias for callers that prefer the phase name.

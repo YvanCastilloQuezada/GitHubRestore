@@ -346,3 +346,55 @@ def test_graph_rejects_invalid_git_provenance(
 
     with pytest.raises(ValueError, match=message):
         build_semantic_graph(project)
+
+
+def test_graph_provenance_is_independent_from_project(semantic_repo):
+    project = analyze_project(semantic_repo)
+    graph = build_semantic_graph(project)
+
+    project_provenance = project["git_provenance"]
+    graph_provenance = graph["git_provenance"]
+
+    # Top-level and nested structures must not be shared.
+    assert graph_provenance is not project_provenance
+    assert (
+        graph_provenance["repository_identity"]
+        is not project_provenance["repository_identity"]
+    )
+    assert (
+        graph_provenance["commit"]
+        is not project_provenance["commit"]
+    )
+    assert (
+        graph_provenance["commit"]["parents"]
+        is not project_provenance["commit"]["parents"]
+    )
+
+    assert graph_provenance["status"] == "VERIFIED"
+    assert project_provenance["status"] == "VERIFIED"
+    assert graph_provenance["production_readiness"] == "NO_GREEN"
+    assert project_provenance["production_readiness"] == "NO_GREEN"
+
+    # Mutating the graph must not mutate the source project.
+    original_project_identity = (
+        project_provenance["repository_identity"]["identity_sha256"]
+    )
+    graph_provenance["repository_identity"]["identity_sha256"] = "f" * 64
+
+    assert (
+        project_provenance["repository_identity"]["identity_sha256"]
+        == original_project_identity
+    )
+
+    # Mutating the project must not mutate the already-built graph.
+    original_graph_status = graph_provenance["status"]
+    project_provenance["status"] = "TAMPERED"
+
+    assert graph_provenance["status"] == original_graph_status
+
+    original_graph_parents = list(graph_provenance["commit"]["parents"])
+    project_provenance["commit"]["parents"].append("e" * 40)
+
+    assert graph_provenance["commit"]["parents"] == original_graph_parents
+    assert graph_provenance["status"] == "VERIFIED"
+    assert graph_provenance["production_readiness"] == "NO_GREEN"

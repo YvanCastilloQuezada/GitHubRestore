@@ -1,4 +1,5 @@
 from __future__ import annotations
+import copy
 
 import hashlib
 import json
@@ -236,7 +237,7 @@ def _validate_project_provenance(
         ):
             raise ValueError("Invalid Git parent commit ID")
 
-    return provenance
+    return copy.deepcopy(provenance)
 
 
 def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:

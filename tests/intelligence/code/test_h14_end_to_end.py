@@ -12,6 +12,7 @@ from are.intelligence.code.genealogy import (
     trace_semantic_genealogy,
 )
 from are.intelligence.code.capability_discovery import discover_capabilities
+from are.intelligence.code.git_provenance import GitProvenanceValidator
 
 
 COMPILER = os.environ.get(
@@ -96,6 +97,7 @@ def two_revision_repository(tmp_path):
 def test_h14_real_git_to_capability_discovery(two_revision_repository):
     repo, commit_a, commit_b = two_revision_repository
     reader = GitObjectReader(repo)
+    provenance_validator = GitProvenanceValidator(repo)
 
     assert commit_a != commit_b
     assert git(repo, "merge-base", commit_a, commit_b) == commit_a
@@ -128,11 +130,17 @@ def test_h14_real_git_to_capability_discovery(two_revision_repository):
     assert exports[0]["evidence"]["resolution"] == "RESOLVED"
 
     # Pairwise comparison and multiversion genealogy must agree on continuity.
-    comparison = compare_semantic_graphs(graph_a, graph_b)
+    comparison = compare_semantic_graphs(
+        graph_a, graph_b, provenance_validator=provenance_validator
+    )
     assert comparison["summary"]["confirmed_matches"] == 1
 
-    genealogy = trace_semantic_genealogy([graph_a, graph_b])
+    genealogy = trace_semantic_genealogy(
+        [graph_a, graph_b], provenance_validator=provenance_validator
+    )
     assert genealogy["commits"] == [commit_a, commit_b]
+    assert genealogy["repository_identity"] == provenance_validator.identity.identity_sha256
+    assert genealogy["git_sequence_provenance"]["status"] == "VALIDATED"
     assert genealogy["summary"]["versions"] == 2
     assert genealogy["summary"]["transitions"] == 1
 
@@ -144,9 +152,12 @@ def test_h14_real_git_to_capability_discovery(two_revision_repository):
     assert len(active[0]["observations"]) == 2
 
     # Discovery must consume the real graph and attach its actual genealogy.
-    discovery = discover_capabilities(graph_b, genealogy)
+    discovery = discover_capabilities(
+        graph_b, genealogy, provenance_validator=provenance_validator
+    )
 
     assert discovery["commit"] == commit_b
+    assert discovery["git_provenance"] == graph_b["git_provenance"]
     assert len(discovery["candidates"]) == 1
     assert discovery["production_readiness"] == "NO_GREEN"
 
@@ -162,7 +173,9 @@ def test_h14_real_git_to_capability_discovery(two_revision_repository):
     assert build_member["lineage_status"] == "ACTIVE"
 
     # Repeated discovery must be deterministic.
-    assert discover_capabilities(graph_b, genealogy) == discovery
+    assert discover_capabilities(
+        graph_b, genealogy, provenance_validator=provenance_validator
+    ) == discovery
 
     # No stage may promote an unverified capability to production readiness.
     assert project_b["production_readiness"] == "NO_GREEN"

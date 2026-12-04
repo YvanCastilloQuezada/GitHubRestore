@@ -5,7 +5,7 @@ import json
 import pytest
 
 from are.intelligence.code.capability_discovery import (
-    discover_capabilities,
+    _discover_capabilities_unchecked as discover_capabilities,
     validate_discovery_inputs,
 )
 

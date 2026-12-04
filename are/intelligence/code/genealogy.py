@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import copy
 import hashlib
 
 from collections import defaultdict
 from typing import Any
+
+from .git_provenance import GitProvenanceValidator, GitProvenanceError
+
 
 
 SCHEMA = "ARE_CODE_GENEALOGY_0.3"
@@ -61,7 +65,7 @@ def _classify_exact(base: dict, target: dict) -> str:
     return "MOVED_AND_RENAMED"
 
 
-def compare_semantic_graphs(
+def _compare_semantic_graphs_unchecked(
     base_graph: dict[str, Any],
     target_graph: dict[str, Any],
 ) -> dict[str, Any]:
@@ -340,6 +344,66 @@ def compare_semantic_graphs(
         },
         "production_readiness": "NO_GREEN",
     }
+def _validate_graph_git_provenance(
+    graph: dict[str, Any],
+    provenance_validator: GitProvenanceValidator,
+) -> dict[str, Any]:
+    """Compare graph-carried evidence with the selected repository itself."""
+    if not isinstance(graph, dict):
+        raise ValueError("Semantic graph must be an object")
+    if not isinstance(provenance_validator, GitProvenanceValidator):
+        raise ValueError("A GitProvenanceValidator is required")
+
+    provenance = graph.get("git_provenance")
+    if not isinstance(provenance, dict):
+        raise GitProvenanceError("Verified Git graph provenance is required")
+    if provenance.get("schema") != "ARE_GIT_PROJECT_PROVENANCE_0.1":
+        raise GitProvenanceError("Unsupported Git graph provenance schema")
+    if provenance.get("status") != "VERIFIED":
+        raise GitProvenanceError("Git graph provenance is not VERIFIED")
+    if provenance.get("production_readiness") != "NO_GREEN":
+        raise GitProvenanceError("Git provenance must remain NO_GREEN")
+
+    identity = provenance_validator.identity.evidence()
+    if provenance.get("repository_identity") != identity:
+        raise GitProvenanceError("Graph repository identity does not match validator")
+
+    commit = graph.get("commit")
+    if not isinstance(commit, str) or not commit:
+        raise GitProvenanceError("Semantic graph requires a commit")
+    actual_commit = provenance_validator.inspect_commit(commit).evidence()
+    if actual_commit["commit"] != commit:
+        raise GitProvenanceError("Graph commit must use its canonical full object ID")
+    if provenance.get("commit") != actual_commit:
+        raise GitProvenanceError("Graph commit provenance does not match Git")
+    if actual_commit["repository_identity"] != identity["identity_sha256"]:
+        raise GitProvenanceError("Commit belongs to another repository identity")
+    return provenance
+
+
+def compare_semantic_graphs(
+    base_graph: dict[str, Any],
+    target_graph: dict[str, Any],
+    *,
+    provenance_validator: GitProvenanceValidator,
+) -> dict[str, Any]:
+    """Compare graphs only after validating their real Git provenance and ancestry."""
+    _validate_graph_git_provenance(base_graph, provenance_validator)
+    _validate_graph_git_provenance(target_graph, provenance_validator)
+    sequence = provenance_validator.validate_sequence([
+        base_graph.get("commit"), target_graph.get("commit")
+    ])
+    result = _compare_semantic_graphs_unchecked(base_graph, target_graph)
+    result["repository_identity"] = provenance_validator.identity.identity_sha256
+    result["git_sequence_provenance"] = sequence
+    result["production_readiness"] = "NO_GREEN"
+    return result
+
+
+
+
+
+
 def _lineage_identity(origin_commit: str, declaration_id: str) -> str:
     """Return a deterministic ARE identity for a declaration lineage."""
     payload = f"{origin_commit}:{declaration_id}"
@@ -347,13 +411,13 @@ def _lineage_identity(origin_commit: str, declaration_id: str) -> str:
     return f"ARE-LINEAGE:{digest[:32]}"
 
 
-def trace_semantic_genealogy(
+def _trace_semantic_genealogy_unchecked(
     graphs: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """
     Reconstruct declaration trajectories across an ordered graph sequence.
 
-    Graph order is supplied by the caller. Git ancestry is not verified.
+    Private algorithmic core. Git ancestry is verified by the public wrapper.
 
     A confirmed match carries its lineage forward. Added declarations and
     ambiguous targets start independent lineages. Deleted or ambiguous
@@ -448,7 +512,7 @@ def trace_semantic_genealogy(
                 "Internal lineage coverage does not match base graph"
             )
 
-        comparison = compare_semantic_graphs(base_graph, target_graph)
+        comparison = _compare_semantic_graphs_unchecked(base_graph, target_graph)
 
         matched_base = []
         matched_target = []
@@ -644,3 +708,24 @@ def trace_semantic_genealogy(
         },
         "production_readiness": "NO_GREEN",
     }
+
+
+def trace_semantic_genealogy(
+    graphs: list[dict[str, Any]],
+    *,
+    provenance_validator: GitProvenanceValidator,
+) -> dict[str, Any]:
+    """Trace genealogy after validating every graph and the complete Git sequence."""
+    if not isinstance(graphs, list) or len(graphs) < 2:
+        raise ValueError("At least two ordered semantic graphs are required")
+    for graph in graphs:
+        _validate_graph_git_provenance(graph, provenance_validator)
+    commits = [graph.get("commit") for graph in graphs]
+    sequence = provenance_validator.validate_sequence(commits)
+    result = _trace_semantic_genealogy_unchecked(graphs)
+    result["repository_identity"] = provenance_validator.identity.identity_sha256
+    # Keep each evidence channel independently mutable.
+    result["git_sequence_provenance"] = copy.deepcopy(sequence)
+    result["git_commit_provenance"] = copy.deepcopy(sequence["commits"])
+    result["production_readiness"] = "NO_GREEN"
+    return result

@@ -209,3 +209,85 @@ def test_rejects_invalid_operation_total_limit(repository, limit):
 
     with pytest.raises(GitReadError, match="operation max_total_bytes"):
         reader.read_blobs("HEAD", ["sample.ts"], max_total_bytes=limit)
+
+def make_repo_with_object_format(path, files, object_format):
+    path.mkdir()
+    git(path, "init", "--object-format=" + object_format, "-b", "main")
+    git(path, "config", "user.email", "are-test@example.invalid")
+    git(path, "config", "user.name", "ARE Test")
+
+    for name, content in files.items():
+        (path / name).write_bytes(content)
+
+    git(path, "add", ".")
+    git(path, "commit", "-m", "object format fixture")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("object_format", "expected_length"),
+    [("sha1", 40), ("sha256", 64)],
+)
+def test_git_reader_validates_real_sha1_and_sha256_repositories(
+    tmp_path, object_format, expected_length
+):
+    repo = make_repo_with_object_format(
+        tmp_path / object_format,
+        {"sample.ts": b"export const value = 42;\\n"},
+        object_format,
+    )
+
+    reader = GitObjectReader(repo)
+    commit = reader.resolve_commit("HEAD")
+
+    assert reader.object_format == object_format
+    assert len(commit) == expected_length
+    assert all(char in "0123456789abcdef" for char in commit)
+
+    blobs = reader.read_blobs_at_commit(commit, ["sample.ts"])
+    assert len(blobs) == 1
+    assert blobs[0].commit == commit
+    assert blobs[0].content == b"export const value = 42;\\n"
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        "g" * 40,
+        "A" * 40,
+        "a" * 39,
+        "a" * 64,
+    ],
+)
+def test_resolve_commit_rejects_malformed_resolved_object_ids(
+    repository, monkeypatch, malformed
+):
+    reader = GitObjectReader(repository)
+    monkeypatch.setattr(reader, "_run", lambda *args, **kwargs: malformed)
+
+    with pytest.raises(GitReadError, match="Unexpected commit object ID"):
+        reader.resolve_commit("HEAD")
+
+
+@pytest.mark.parametrize(
+    ("object_format", "wrong_length"),
+    [
+        ("sha1", 64),
+        ("sha256", 40),
+    ],
+)
+def test_read_blobs_at_commit_rejects_wrong_object_format_length(
+    tmp_path, object_format, wrong_length
+):
+    repo = make_repo_with_object_format(
+        tmp_path / object_format,
+        {"sample.ts": b"content\\n"},
+        object_format,
+    )
+    reader = GitObjectReader(repo)
+
+    with pytest.raises(
+        GitReadError,
+        match="full lowercase commit object ID",
+    ):
+        reader.read_blobs_at_commit("a" * wrong_length, ["sample.ts"])

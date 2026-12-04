@@ -1,6 +1,6 @@
 import pytest
 
-from are.intelligence.code.genealogy import trace_semantic_genealogy
+from are.intelligence.code.genealogy import _trace_semantic_genealogy_unchecked as trace_semantic_genealogy
 
 
 SCHEMA = "ARE_CODE_SEMANTIC_GRAPH_0.2"

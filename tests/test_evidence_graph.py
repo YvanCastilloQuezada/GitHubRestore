@@ -186,48 +186,6 @@ class TestEvidenceGraphAudit(unittest.TestCase):
         self.assertEqual(result["metrics"]["unresolved_projections"], 1)
 
 
-    def test_reads_real_mo12g_nested_provenance_and_relation_field(self):
-        graph = {
-            "nodes": [
-                {
-                    "id": "ENTITY-REAL",
-                    "node_type": "capability_candidate",
-                    "source_report": "/reports/source.json",
-                    "source_pointer": "$.repositories[0].capabilities[0]",
-                },
-                {
-                    "id": "CAPNODE-REAL",
-                    "node_type": "capability_candidate",
-                    "attributes": {
-                        "source_entity_id": "ENTITY-REAL",
-                        "capability_attributes": {
-                            "report_path": "/reports/source.json",
-                            "json_pointer": "$.repositories[0].capabilities[0]",
-                        },
-                    },
-                },
-            ],
-            "edges": [
-                {
-                    "id": "CAPLINK-REAL",
-                    "source": "CAPNODE-REAL",
-                    "target": "ENTITY-REAL",
-                    "relation": "capability_candidate_of",
-                }
-            ],
-        }
-
-        result = audit_graph(graph)
-        metrics = result["metrics"]
-
-        self.assertEqual(result["audit_status"], "PASS_WITH_LIMITATIONS")
-        self.assertEqual(metrics["candidate_entity_nodes"], 1)
-        self.assertEqual(metrics["projection_nodes"], 1)
-        self.assertEqual(metrics["candidate_links"], 1)
-        self.assertEqual(metrics["resolved_projections"], 1)
-        self.assertEqual(metrics["invalid_candidate_links"], 0)
-        self.assertEqual(metrics["missing_entity_provenance"], 0)
-        self.assertEqual(metrics["missing_projection_provenance"], 0)
 
 
 

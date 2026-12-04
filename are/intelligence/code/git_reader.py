@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import math
 import selectors
 import subprocess
@@ -87,6 +88,14 @@ class GitObjectReader:
         if not result:
             raise GitReadError("Path is not a Git repository")
 
+        object_format = self._run("rev-parse", "--show-object-format")
+        object_lengths = {"sha1": 40, "sha256": 64}
+        if object_format not in object_lengths:
+            raise GitReadError("Unsupported Git object format")
+
+        self.object_format = object_format
+        self._object_id_length = object_lengths[object_format]
+
     def _run(self, *args: str, raw: bool = False) -> bytes | str:
         try:
             process = subprocess.run(
@@ -124,7 +133,10 @@ class GitObjectReader:
         )
         assert isinstance(result, str)
 
-        if len(result) != 40 and len(result) != 64:
+        if (
+            len(result) != self._object_id_length
+            or re.fullmatch(r"[0-9a-f]+", result) is None
+        ):
             raise GitReadError("Unexpected commit object ID")
 
         return result
@@ -329,8 +341,8 @@ class GitObjectReader:
         """Read blobs from a full immutable commit object ID."""
         if (
             not isinstance(commit, str)
-            or len(commit) not in (40, 64)
-            or any(char not in "0123456789abcdef" for char in commit)
+            or len(commit) != self._object_id_length
+            or re.fullmatch(r"[0-9a-f]+", commit) is None
         ):
             raise GitReadError("A full lowercase commit object ID is required")
         return self._read_blobs_commit(
