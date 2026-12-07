@@ -1404,3 +1404,161 @@ def test_v1_external_writer_between_prevalidation_and_wal_is_rejected_after_wal_
         "external-orphan-conversation",
         "missing-external-project",
     )
+
+
+def test_multiprocess_initializers_serialize_v1_migration(tmp_path, monkeypatch):
+    import multiprocessing
+
+    context = multiprocessing.get_context("fork")
+    db_path = str(tmp_path / "multiprocess-v1-migration.sqlite3")
+
+    _create_v1_database(db_path)
+
+    # Add a historical conversation and bind the legacy event to it.
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO conversations
+                (conversation_id, project_id, model, started_at, metadata_json)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                "migration-conversation",
+                "rollback-project",
+                "legacy-model",
+                "2026-01-01T00:00:00+00:00",
+                '{"origin":"multiprocess-v1"}',
+            ),
+        )
+        conn.execute(
+            "UPDATE events SET conversation_id=? WHERE event_id=?",
+            ("migration-conversation", "rollback-event"),
+        )
+        conn.execute(
+            "UPDATE sqlite_sequence SET seq=900 WHERE name='events'"
+        )
+
+    migration_count = context.Value("i", 0)
+    original_migrate = ContinuityStore._migrate_v1
+
+    def counted_migrate(self, conn, prepared):
+        with migration_count.get_lock():
+            migration_count.value += 1
+        return original_migrate(self, conn, prepared)
+
+    monkeypatch.setattr(
+        ContinuityStore,
+        "_migrate_v1",
+        counted_migrate,
+    )
+
+    workers = 2
+    barrier = context.Barrier(workers)
+    result_queue = context.Queue()
+
+    def initialize_worker(database, worker_barrier, output_queue):
+        try:
+            worker_barrier.wait(timeout=20)
+            store = ContinuityStore(database)
+            verification = store.verify("rollback-project")
+            output_queue.put(("OK", verification["status"]))
+        except Exception as exc:
+            output_queue.put(("ERROR", repr(exc)))
+
+    processes = [
+        context.Process(
+            target=initialize_worker,
+            args=(db_path, barrier, result_queue),
+        )
+        for _ in range(workers)
+    ]
+
+    for process in processes:
+        process.start()
+
+    for process in processes:
+        process.join(timeout=45)
+
+    for process in processes:
+        if process.is_alive():
+            process.terminate()
+            process.join()
+            raise AssertionError("Concurrent v1 migration worker timed out")
+
+    results = [result_queue.get(timeout=10) for _ in range(workers)]
+
+    assert all(process.exitcode == 0 for process in processes)
+    assert all(result == ("OK", "VALID") for result in results), results
+
+    # Exactly one process must execute the v1 migration.
+    assert migration_count.value == 1
+
+    # A third access must reopen and validate the migrated v2 database.
+    reopened = ContinuityStore(db_path)
+    assert reopened.verify("rollback-project")["status"] == "VALID"
+
+    with sqlite3.connect(db_path) as conn:
+        version = conn.execute(
+            "SELECT value FROM schema_meta WHERE key='schema_version'"
+        ).fetchone()[0]
+        journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+
+        project_count = conn.execute(
+            "SELECT COUNT(*) FROM projects WHERE project_id='rollback-project'"
+        ).fetchone()[0]
+        conversation = conn.execute(
+            """
+            SELECT project_id, model, metadata_json
+            FROM conversations
+            WHERE conversation_id='migration-conversation'
+            """
+        ).fetchone()
+        event = conn.execute(
+            """
+            SELECT event_id, project_id, conversation_id,
+                   sequence, previous_hash, length(event_hash)
+            FROM events
+            WHERE event_id='rollback-event'
+            """
+        ).fetchone()
+        event_count = conn.execute(
+            "SELECT COUNT(*) FROM events"
+        ).fetchone()[0]
+        sequence_state = conn.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name='events'"
+        ).fetchone()
+
+    assert version == "2"
+    assert journal_mode.lower() == "wal"
+    assert project_count == 1
+    assert conversation == (
+        "rollback-project",
+        "legacy-model",
+        '{"origin":"multiprocess-v1"}',
+    )
+    assert event == (
+        "rollback-event",
+        "rollback-project",
+        "migration-conversation",
+        1,
+        "GENESIS",
+        64,
+    )
+    assert event_count == 1
+    assert sequence_state is not None
+    assert sequence_state[0] >= 900
+
+    # New writes must continue above the preserved historical high-water mark.
+    reopened.record(
+        "rollback-project",
+        "note.record",
+        {"origin": "after-concurrent-migration"},
+    )
+
+    with sqlite3.connect(db_path) as conn:
+        next_sequence = conn.execute(
+            "SELECT MAX(sequence) FROM events"
+        ).fetchone()[0]
+
+    assert next_sequence >= 901
+    assert reopened.verify("rollback-project")["status"] == "VALID"
