@@ -56,18 +56,18 @@ def validate_semantic_text(
             )
         )
 
-        for char in value:
+    for char in value:
         category = unicodedata.category(char)
 
         if category in REJECT_CATEGORIES:
             return ValidationResult.failure(
                 ValidationIssue(
                     code="SEMANTIC_UNICODE_CATEGORY_FORBIDDEN",
-                message=(
-                    f"Forbidden Unicode category {category} "
-                    f"(U+{ord(char):04X})."
-                ),
-                level=level,
+                    message=(
+                        f"Forbidden Unicode category {category} "
+                        f"(U+{ord(char):04X})."
+                    ),
+                    level=level,
                 )
             )
 
