@@ -271,3 +271,1136 @@ def test_verified_conversation_events_rejects_foreign_conversation(tmp_path):
     with pytest.raises(ContinuityError):
         store.verified_conversation_events(project_two, conversation)
 
+
+
+def test_reopen_rejects_nonfunctional_append_only_triggers(tmp_path):
+    db_path = tmp_path / "weak-triggers.sqlite3"
+    store = ContinuityStore(db_path)
+    project = store.create_project("Trigger validation")
+    store.record(project, "note.record", {"note": "original"})
+
+    with sqlite3.connect(db_path) as db:
+        db.execute("DROP TRIGGER events_no_update")
+        db.execute("DROP TRIGGER events_no_delete")
+
+        db.execute("""
+            CREATE TRIGGER events_no_update
+            BEFORE UPDATE ON events
+            WHEN 0
+            BEGIN
+                SELECT RAISE(ABORT, 'blocked');
+            END
+        """)
+
+        db.execute("""
+            CREATE TRIGGER events_no_delete
+            BEFORE DELETE ON events
+            WHEN 0
+            BEGIN
+                SELECT RAISE(ABORT, 'blocked');
+            END
+        """)
+
+    with pytest.raises(
+        ContinuityError,
+        match="trigger set differs from canonical definitions|differs from canonical definition",
+    ):
+        ContinuityStore(db_path)
+
+    # Validation must not silently repair or rewrite the altered database.
+    with sqlite3.connect(db_path) as db:
+        status = db.execute(
+            "SELECT status FROM events WHERE project_id=?",
+            (project,),
+        ).fetchone()[0]
+
+    assert status == "recorded"
+
+
+def test_concurrent_initializers_serialize_schema_creation(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    db_path = tmp_path / "concurrent-init.sqlite3"
+    workers = 4
+    barrier = Barrier(workers)
+
+    def initialize_worker(number):
+        barrier.wait(timeout=15)
+        store = ContinuityStore(db_path)
+        return store.create_project(
+            f"Concurrent worker {number}",
+            project_id=f"concurrent-{number}",
+        )
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [
+            executor.submit(initialize_worker, number)
+            for number in range(workers)
+        ]
+        project_ids = [future.result(timeout=45) for future in futures]
+
+    assert len(set(project_ids)) == workers
+
+    final_store = ContinuityStore(db_path)
+    projects = final_store.list_projects()
+
+    assert len(projects) == workers
+    assert {item["project_id"] for item in projects} == {
+        f"concurrent-{number}" for number in range(workers)
+    }
+
+    assert final_store.verify("concurrent-0")["status"] == "VALID"
+
+
+def test_multiprocess_initializers_serialize_schema_creation(tmp_path):
+    import multiprocessing
+
+    db_path = str(tmp_path / "multiprocess-init.sqlite3")
+    workers = 4
+    context = multiprocessing.get_context("fork")
+    barrier = context.Barrier(workers)
+    queue = context.Queue()
+
+    def initialize_worker(number, database, worker_barrier, result_queue):
+        try:
+            worker_barrier.wait(timeout=20)
+            store = ContinuityStore(database)
+            project = store.create_project(
+                f"Process worker {number}",
+                project_id=f"process-{number}",
+            )
+            result_queue.put(("OK", project))
+        except Exception as exc:
+            result_queue.put(("ERROR", repr(exc)))
+
+    processes = [
+        context.Process(
+            target=initialize_worker,
+            args=(number, db_path, barrier, queue),
+        )
+        for number in range(workers)
+    ]
+
+    for process in processes:
+        process.start()
+
+    for process in processes:
+        process.join(timeout=45)
+
+    for process in processes:
+        if process.is_alive():
+            process.terminate()
+            process.join()
+            raise AssertionError("Initializer process timed out")
+
+    results = [queue.get(timeout=10) for _ in range(workers)]
+
+    assert all(process.exitcode == 0 for process in processes)
+    assert all(result[0] == "OK" for result in results), results
+    assert len({result[1] for result in results}) == workers
+
+    final_store = ContinuityStore(db_path)
+    projects = final_store.list_projects()
+
+    assert len(projects) == workers
+    assert {item["project_id"] for item in projects} == {
+        f"process-{number}" for number in range(workers)
+    }
+
+
+def _create_v1_database(db_path):
+    import hashlib
+    import json
+
+    conn = sqlite3.connect(db_path)
+    conn.executescript("""
+        CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO schema_meta VALUES('schema_version','1');
+
+        CREATE TABLE projects (
+            project_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE conversations (
+            conversation_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            model TEXT,
+            started_at TEXT NOT NULL,
+            metadata_json TEXT NOT NULL DEFAULT '{}'
+        );
+
+        CREATE TABLE events (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id TEXT NOT NULL UNIQUE,
+            idempotency_key TEXT UNIQUE,
+            project_id TEXT NOT NULL,
+            conversation_id TEXT,
+            event_type TEXT NOT NULL,
+            subject_id TEXT,
+            status TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            source_json TEXT NOT NULL,
+            content_sha256 TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+    """)
+
+    payload = json.dumps(
+        {"objective": "rollback-test"},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+
+    conn.execute(
+        "INSERT INTO projects VALUES(?,?,?)",
+        ("rollback-project", "Rollback", "2026-01-01T00:00:00+00:00"),
+    )
+    conn.execute(
+        """INSERT INTO events
+        (event_id,project_id,event_type,status,payload_json,
+         source_json,content_sha256,created_at)
+        VALUES(?,?,?,?,?,?,?,?)""",
+        (
+            "rollback-event",
+            "rollback-project",
+            "objective.set",
+            "active",
+            payload,
+            "{}",
+            hashlib.sha256(payload.encode()).hexdigest(),
+            "2026-01-01T00:00:01+00:00",
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+
+def _database_snapshot(db_path):
+    conn = sqlite3.connect(db_path)
+    try:
+        schema = conn.execute("""
+            SELECT type,name,tbl_name,sql
+            FROM sqlite_master
+            WHERE name NOT LIKE 'sqlite_%'
+            ORDER BY type,name
+        """).fetchall()
+
+        tables = {}
+        for table in ("schema_meta", "projects", "conversations", "events"):
+            exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                (table,),
+            ).fetchone()
+
+            if exists:
+                tables[table] = conn.execute(
+                    f'SELECT * FROM "{table}" ORDER BY rowid'
+                ).fetchall()
+
+        journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+
+        # Capture AUTOINCREMENT state, which sqlite_master filtering excludes.
+        sequence_state = []
+        sequence_table = conn.execute(
+            "SELECT 1 FROM sqlite_master "
+            "WHERE type='table' AND name='sqlite_sequence'"
+        ).fetchone()
+        if sequence_table:
+            sequence_state = conn.execute(
+                "SELECT name,seq FROM sqlite_sequence ORDER BY name"
+            ).fetchall()
+
+        return schema, tables, journal_mode, sequence_state
+    finally:
+        conn.close()
+
+
+def test_v1_migration_rolls_back_completely_on_failure(tmp_path, monkeypatch):
+    db_path = tmp_path / "v1-rollback.sqlite3"
+    _create_v1_database(db_path)
+
+    # Preserve a historical AUTOINCREMENT high-water mark above MAX(sequence).
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "UPDATE sqlite_sequence SET seq=900 WHERE name='events'"
+    )
+    conn.commit()
+    conn.close()
+
+    before = _database_snapshot(db_path)
+
+    def fail_trigger_creation(conn):
+        raise RuntimeError("INJECTED_MIGRATION_FAILURE")
+
+    monkeypatch.setattr(
+        ContinuityStore,
+        "_create_event_triggers",
+        staticmethod(fail_trigger_creation),
+    )
+
+    with pytest.raises(RuntimeError, match="INJECTED_MIGRATION_FAILURE"):
+        ContinuityStore(db_path)
+
+    after = _database_snapshot(db_path)
+
+    assert after[0] == before[0]
+    assert after[1] == before[1]
+    assert after[3] == before[3]
+    assert after[2].lower() == 'wal'
+
+
+def test_future_schema_version_rejected_without_mutation(tmp_path):
+    db_path = tmp_path / "future-version.sqlite3"
+
+    store = ContinuityStore(db_path)
+    project = store.create_project("Future version")
+    store.record(project, "note.record", {"note": "preserve"})
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE schema_meta SET value='999' WHERE key='schema_version'"
+        )
+
+    before = _database_snapshot(db_path)
+
+    with pytest.raises(
+        ContinuityError,
+        match="unsupported schema version",
+    ):
+        ContinuityStore(db_path)
+
+    after = _database_snapshot(db_path)
+    assert after == before
+
+
+def test_valid_v2_reopen_preserves_historical_rows(tmp_path):
+    db_path = tmp_path / "v2-preservation.sqlite3"
+
+    store = ContinuityStore(db_path)
+    project = store.create_project("V2 preservation")
+    store.record(
+        project,
+        "objective.set",
+        {"objective": "Preserve historical data"},
+        status="active",
+    )
+    store.record(
+        project,
+        "note.record",
+        {"note": "Second historical event"},
+    )
+
+    before = _database_snapshot(db_path)
+
+    reopened = ContinuityStore(db_path)
+
+    after = _database_snapshot(db_path)
+
+    assert after == before
+    assert reopened.verify(project)["status"] == "VALID"
+    assert reopened.resume_packet(project)["event_count"] == 2
+
+
+def test_reopen_rejects_selective_trigger_bypass(tmp_path):
+    db_path = tmp_path / "selective-trigger-bypass.sqlite3"
+    store = ContinuityStore(db_path)
+    project = store.create_project("Selective trigger validation")
+    event = store.record(
+        project,
+        "objective.set",
+        {"objective": "Protect objective history"},
+        status="active",
+    )
+
+    with sqlite3.connect(db_path) as db:
+        db.execute("DROP TRIGGER events_no_update")
+        db.execute("""
+            CREATE TRIGGER events_no_update
+            BEFORE UPDATE ON events
+            WHEN NOT (
+                (
+                    OLD.event_hash = 'PENDING'
+                    AND NEW.event_hash <> 'PENDING'
+                    AND OLD.sequence IS NEW.sequence
+                    AND OLD.event_id IS NEW.event_id
+                    AND OLD.idempotency_key IS NEW.idempotency_key
+                    AND OLD.project_id IS NEW.project_id
+                    AND OLD.conversation_id IS NEW.conversation_id
+                    AND OLD.event_type IS NEW.event_type
+                    AND OLD.subject_id IS NEW.subject_id
+                    AND OLD.status IS NEW.status
+                    AND OLD.payload_json IS NEW.payload_json
+                    AND OLD.source_json IS NEW.source_json
+                    AND OLD.content_sha256 IS NEW.content_sha256
+                    AND OLD.created_at IS NEW.created_at
+                    AND OLD.previous_hash IS NEW.previous_hash
+                )
+                OR (
+                    OLD.event_type = 'objective.set'
+                    AND NEW.status = 'tampered'
+                )
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'ARE continuity events are append-only');
+            END
+        """)
+
+    # This altered trigger permits a targeted objective mutation while
+    # preserving the legitimate note.record probe behavior.
+    with pytest.raises(
+        ContinuityError,
+        match="differs from canonical definition",
+    ):
+        ContinuityStore(db_path)
+
+    with sqlite3.connect(db_path) as db:
+        status = db.execute(
+            "SELECT status FROM events WHERE event_id=?",
+            (event["event_id"],),
+        ).fetchone()[0]
+
+    assert status == "active"
+
+
+def test_reopen_rejects_v2_database_without_wal_without_mutation(tmp_path):
+    db_path = tmp_path / "v2-no-wal.sqlite3"
+
+    store = ContinuityStore(db_path)
+    project = store.create_project("WAL enforcement")
+    store.record(project, "note.record", {"note": "preserve"})
+
+    with sqlite3.connect(db_path) as conn:
+        mode = conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0]
+        assert mode.lower() == "delete"
+
+    before = _database_snapshot(db_path)
+
+    with pytest.raises(
+        ContinuityError,
+        match="WAL|journal_mode",
+    ):
+        ContinuityStore(db_path)
+
+    after = _database_snapshot(db_path)
+    assert after == before
+
+
+def test_v1_migration_rejects_wrong_existing_canonical_index_without_mutation(
+    tmp_path,
+):
+    db_path = tmp_path / "v1-wrong-index.sqlite3"
+    _create_v1_database(db_path)
+
+    # Occupy a canonical v2 index name with an incorrect definition.
+    # CREATE INDEX IF NOT EXISTS must not silently accept this collision.
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "CREATE INDEX idx_events_project_seq ON events(event_type)"
+        )
+
+    before = _database_snapshot(db_path)
+
+    with pytest.raises(ContinuityError):
+        ContinuityStore(db_path)
+
+    after = _database_snapshot(db_path)
+    assert after == before
+
+
+def test_v1_migration_preserves_conversations_events_and_autoincrement(tmp_path):
+    from are.continuity import ContinuityStore
+
+    db_path = tmp_path / "v1-preservation.sqlite3"
+    _create_v1_database(db_path)
+
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """INSERT INTO conversations
+        (conversation_id, project_id, model, started_at, metadata_json)
+        VALUES (?, ?, ?, ?, ?)""",
+        (
+            "legacy-conversation",
+            "rollback-project",
+            "legacy-model",
+            "2026-01-01T00:00:00+00:00",
+            '{"origin":"v1"}',
+        ),
+    )
+    conn.execute(
+        "UPDATE events SET conversation_id=? WHERE event_id=?",
+        ("legacy-conversation", "rollback-event"),
+    )
+
+    # Simulate a historical AUTOINCREMENT high-water mark above MAX(sequence).
+    conn.execute(
+        "UPDATE sqlite_sequence SET seq=900 WHERE name='events'"
+    )
+    conn.commit()
+    conn.close()
+
+    migrated = ContinuityStore(db_path)
+
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+
+    conversation = conn.execute(
+        "SELECT * FROM conversations WHERE conversation_id=?",
+        ("legacy-conversation",),
+    ).fetchone()
+
+    event = conn.execute(
+        "SELECT * FROM events WHERE event_id=?",
+        ("rollback-event",),
+    ).fetchone()
+
+    sequence_state = conn.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name='events'"
+    ).fetchone()
+
+    assert conversation is not None
+    assert conversation["project_id"] == "rollback-project"
+    assert conversation["model"] == "legacy-model"
+    assert conversation["metadata_json"] == '{"origin":"v1"}'
+
+    assert event is not None
+    assert event["sequence"] == 1
+    assert event["conversation_id"] == "legacy-conversation"
+    assert event["event_id"] == "rollback-event"
+    assert event["previous_hash"] == "GENESIS"
+    assert len(event["event_hash"]) == 64
+
+    assert sequence_state is not None
+    assert sequence_state["seq"] >= 900
+
+    conn.close()
+
+    assert migrated.verify("rollback-project")["status"] == "VALID"
+
+    migrated.record(
+        "rollback-project",
+        "note.record",
+        {"origin": "after-migration"},
+    )
+
+    conn = sqlite3.connect(db_path)
+    next_sequence = conn.execute(
+        "SELECT MAX(sequence) FROM events"
+    ).fetchone()[0]
+    conn.close()
+
+    assert next_sequence >= 901
+
+
+def test_v1_migration_creates_and_enforces_all_canonical_foreign_keys(tmp_path):
+    from are.continuity import ContinuityStore
+
+    db_path = tmp_path / "v1-foreign-keys.sqlite3"
+    _create_v1_database(db_path)
+
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """INSERT INTO conversations
+        (conversation_id, project_id, model, started_at, metadata_json)
+        VALUES (?, ?, ?, ?, ?)""",
+        (
+            "legacy-conversation",
+            "rollback-project",
+            None,
+            "2026-01-01T00:00:00+00:00",
+            "{}",
+        ),
+    )
+    conn.execute(
+        "UPDATE events SET conversation_id=? WHERE event_id=?",
+        ("legacy-conversation", "rollback-event"),
+    )
+    conn.commit()
+    conn.close()
+
+    ContinuityStore(db_path)
+
+    conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA foreign_keys=ON")
+
+    conversations_fk = conn.execute(
+        "PRAGMA foreign_key_list(conversations)"
+    ).fetchall()
+
+    events_fk = conn.execute(
+        "PRAGMA foreign_key_list(events)"
+    ).fetchall()
+
+    assert {
+        (row[2], row[3], row[4])
+        for row in conversations_fk
+    } == {
+        ("projects", "project_id", "project_id")
+    }
+
+    assert {
+        (row[2], row[3], row[4])
+        for row in events_fk
+    } == {
+        ("projects", "project_id", "project_id"),
+        ("conversations", "conversation_id", "conversation_id"),
+    }
+
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            """INSERT INTO conversations
+            (conversation_id, project_id, model, started_at, metadata_json)
+            VALUES (?, ?, ?, ?, ?)""",
+            (
+                "orphan-conversation",
+                "missing-project",
+                None,
+                "2026-01-02T00:00:00+00:00",
+                "{}",
+            ),
+        )
+
+    event_values = (
+        "orphan-event",
+        None,
+        "missing-project",
+        None,
+        "note.record",
+        None,
+        "active",
+        "{}",
+        "{}",
+        "0" * 64,
+        "2026-01-02T00:00:00+00:00",
+        "GENESIS",
+        "0" * 64,
+    )
+
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            """INSERT INTO events
+            (event_id, idempotency_key, project_id, conversation_id,
+             event_type, subject_id, status, payload_json, source_json,
+             content_sha256, created_at, previous_hash, event_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            event_values,
+        )
+
+    event_values_bad_conversation = (
+        "orphan-conversation-event",
+        None,
+        "rollback-project",
+        "missing-conversation",
+        "note.record",
+        None,
+        "active",
+        "{}",
+        "{}",
+        "0" * 64,
+        "2026-01-02T00:00:00+00:00",
+        "GENESIS",
+        "0" * 64,
+    )
+
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            """INSERT INTO events
+            (event_id, idempotency_key, project_id, conversation_id,
+             event_type, subject_id, status, payload_json, source_json,
+             content_sha256, created_at, previous_hash, event_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            event_values_bad_conversation,
+        )
+
+    conn.rollback()
+    conn.close()
+
+
+def test_v1_migration_rejects_orphan_rows_without_mutation(tmp_path):
+    from are.continuity import ContinuityStore, ContinuityError
+
+    db_path = tmp_path / "v1-orphan.sqlite3"
+    _create_v1_database(db_path)
+
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """INSERT INTO events
+        (event_id, project_id, event_type, status, payload_json,
+         source_json, content_sha256, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            "orphan-event",
+            "project-does-not-exist",
+            "note.record",
+            "active",
+            "{}",
+            "{}",
+            "0" * 64,
+            "2026-01-01T00:00:02+00:00",
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    before = _database_snapshot(db_path)
+
+    with pytest.raises(ContinuityError):
+        ContinuityStore(db_path)
+
+    after = _database_snapshot(db_path)
+    assert after == before
+
+# B8-E62 ADVERSARIAL SCHEMA TESTS
+
+# B8-E62 ADVERSARIAL SCHEMA TESTS
+
+def test_v1_migration_rejects_invalid_json_without_mutation(tmp_path):
+    import sqlite3
+    from are.continuity import ContinuityStore, ContinuityError
+
+    db_path = tmp_path / "v1-invalid-json.sqlite3"
+    _create_v1_database(db_path)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE events SET payload_json=? WHERE event_id=?",
+            ("{invalid-json", "rollback-event"),
+        )
+
+    before = _database_snapshot(db_path)
+
+    with pytest.raises(ContinuityError):
+        ContinuityStore(db_path)
+
+    assert _database_snapshot(db_path) == before
+
+
+def test_v1_migration_rejects_wrong_content_hash_without_mutation(tmp_path):
+    import sqlite3
+    from are.continuity import ContinuityStore, ContinuityError
+
+    db_path = tmp_path / "v1-invalid-content-hash.sqlite3"
+    _create_v1_database(db_path)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE events SET content_sha256=? WHERE event_id=?",
+            ("0" * 64, "rollback-event"),
+        )
+
+    before = _database_snapshot(db_path)
+
+    with pytest.raises(ContinuityError):
+        ContinuityStore(db_path)
+
+    assert _database_snapshot(db_path) == before
+
+
+def _replace_projects_table_for_adversarial_test(db_path, ddl):
+    import sqlite3
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(ddl)
+        conn.execute("""
+            INSERT INTO projects_adversarial
+                (project_id, name, created_at)
+            SELECT project_id, name, created_at
+            FROM projects
+        """)
+        conn.execute("DROP TABLE projects")
+        conn.execute(
+            "ALTER TABLE projects_adversarial RENAME TO projects"
+        )
+        conn.commit()
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def test_v2_reopen_rejects_noncanonical_check_constraint_without_mutation(
+    tmp_path,
+):
+    import sqlite3
+    from are.continuity import ContinuityStore, ContinuityError
+
+    db_path = tmp_path / "v2-extra-check.sqlite3"
+    store = ContinuityStore(db_path)
+    store.create_project("Check constraint adversary", project_id="check-project")
+
+    _replace_projects_table_for_adversarial_test(
+        db_path,
+        """
+        CREATE TABLE projects_adversarial (
+            project_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL CHECK(name <> 'blocked'),
+            created_at TEXT NOT NULL
+        )
+        """,
+    )
+
+    before = _database_snapshot(db_path)
+
+    with pytest.raises(ContinuityError):
+        ContinuityStore(db_path)
+
+    assert _database_snapshot(db_path) == before
+
+
+def test_v2_reopen_rejects_noncanonical_collation_without_mutation(tmp_path):
+    import sqlite3
+    from are.continuity import ContinuityStore, ContinuityError
+
+    db_path = tmp_path / "v2-nocase-collation.sqlite3"
+    store = ContinuityStore(db_path)
+    store.create_project("Collation adversary", project_id="collation-project")
+
+    _replace_projects_table_for_adversarial_test(
+        db_path,
+        """
+        CREATE TABLE projects_adversarial (
+            project_id TEXT COLLATE NOCASE PRIMARY KEY,
+            name TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """,
+    )
+
+    before = _database_snapshot(db_path)
+
+    with pytest.raises(ContinuityError):
+        ContinuityStore(db_path)
+
+    assert _database_snapshot(db_path) == before
+
+
+def test_v2_reopen_rejects_noncanonical_index_direction_without_mutation(
+    tmp_path,
+):
+    import sqlite3
+    from are.continuity import ContinuityStore, ContinuityError
+
+    db_path = tmp_path / "v2-desc-index.sqlite3"
+    store = ContinuityStore(db_path)
+    store.create_project("Index adversary", project_id="index-project")
+    store.record(
+        "index-project",
+        "note.record",
+        {"note": "preserve"},
+    )
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP INDEX idx_events_project_seq")
+        conn.execute(
+            "CREATE INDEX idx_events_project_seq "
+            "ON events(project_id DESC, sequence ASC)"
+        )
+
+    before = _database_snapshot(db_path)
+
+    with pytest.raises(ContinuityError):
+        ContinuityStore(db_path)
+
+    assert _database_snapshot(db_path) == before
+
+
+
+@pytest.mark.parametrize(
+    ("column", "invalid_json"),
+    [
+        ("payload_json", '{"value":NaN}'),
+        ("source_json", '{"origin":Infinity}'),
+    ],
+)
+def test_verify_rejects_nonstandard_json_even_when_hashes_match(
+    tmp_path, column, invalid_json
+):
+    import hashlib
+    from are.continuity.store import _event_material, _sha
+
+    store, project = make_store(tmp_path)
+    store.record(
+        project,
+        "note.record",
+        {"value": "original"},
+        source={"origin": "user"},
+    )
+
+    assert column in {"payload_json", "source_json"}
+
+    with sqlite3.connect(store.database) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("DROP TRIGGER events_no_update")
+
+        row = dict(
+            db.execute(
+                "SELECT * FROM events WHERE project_id=?",
+                (project,),
+            ).fetchone()
+        )
+
+        row[column] = invalid_json
+
+        if column == "payload_json":
+            row["content_sha256"] = hashlib.sha256(
+                invalid_json.encode("utf-8")
+            ).hexdigest()
+
+        row["event_hash"] = _sha(_event_material(row))
+
+        db.execute(
+            """
+            UPDATE events
+            SET payload_json=?,
+                source_json=?,
+                content_sha256=?,
+                event_hash=?
+            WHERE event_id=?
+            """,
+            (
+                row["payload_json"],
+                row["source_json"],
+                row["content_sha256"],
+                row["event_hash"],
+                row["event_id"],
+            ),
+        )
+
+    result = store.verify(project)
+
+    assert result["status"] == "INVALID"
+    assert result["events_checked"] == 1
+    assert any(
+        "Invalid strict JSON at sequence 1" in error
+        for error in result["errors"]
+    )
+    assert not any(
+        "Payload hash mismatch" in error
+        or "Event hash mismatch" in error
+        for error in result["errors"]
+    )
+
+
+# E101-B2 — WAL activation failure must not commit an invalid v2 state.
+
+def test_empty_database_wal_failure_does_not_commit_v2_schema(
+    tmp_path, monkeypatch
+):
+    db_path = tmp_path / "empty-wal-failure.sqlite3"
+
+    def fail_wal(self, conn):
+        raise ContinuityError("INJECTED_WAL_FAILURE")
+
+    monkeypatch.setattr(
+        ContinuityStore,
+        "_enable_wal",
+        fail_wal,
+        raising=False,
+    )
+
+    with pytest.raises(ContinuityError, match="INJECTED_WAL_FAILURE"):
+        ContinuityStore(db_path)
+
+    with sqlite3.connect(db_path) as conn:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+            if not row[0].startswith("sqlite_")
+        }
+        version_table = conn.execute(
+            "SELECT 1 FROM sqlite_master "
+            "WHERE type='table' AND name='schema_meta'"
+        ).fetchone()
+
+    assert tables == set()
+    assert version_table is None
+
+
+def test_v1_wal_failure_preserves_legacy_database(
+    tmp_path, monkeypatch
+):
+    db_path = tmp_path / "v1-wal-failure.sqlite3"
+    _create_v1_database(db_path)
+
+    before = _database_snapshot(db_path)
+
+    def fail_wal(self, conn):
+        raise ContinuityError("INJECTED_WAL_FAILURE")
+
+    monkeypatch.setattr(
+        ContinuityStore,
+        "_enable_wal",
+        fail_wal,
+        raising=False,
+    )
+
+    with pytest.raises(ContinuityError, match="INJECTED_WAL_FAILURE"):
+        ContinuityStore(db_path)
+
+    after = _database_snapshot(db_path)
+
+    assert after == before
+
+
+def test_v1_migration_failure_after_wal_preserves_legacy_data(
+    tmp_path, monkeypatch
+):
+    db_path = tmp_path / "v1-migration-failure-after-wal.sqlite3"
+    _create_v1_database(db_path)
+
+    before = _database_snapshot(db_path)
+
+    def fail_trigger_creation(conn):
+        raise RuntimeError("INJECTED_MIGRATION_FAILURE_AFTER_WAL")
+
+    monkeypatch.setattr(
+        ContinuityStore,
+        "_create_event_triggers",
+        staticmethod(fail_trigger_creation),
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="INJECTED_MIGRATION_FAILURE_AFTER_WAL",
+    ):
+        ContinuityStore(db_path)
+
+    after = _database_snapshot(db_path)
+
+    assert after[0] == before[0]
+    assert after[1] == before[1]
+    assert after[3] == before[3]
+    assert after[2].lower() == "wal"
+
+
+def test_v1_migration_rejects_orphan_conversation_without_mutation(
+    tmp_path,
+):
+    db_path = tmp_path / "v1-orphan-conversation.sqlite3"
+    _create_v1_database(db_path)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO conversations
+                (conversation_id, project_id, model, started_at, metadata_json)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                "orphan-conversation",
+                "missing-project",
+                None,
+                "2026-01-01T00:00:00+00:00",
+                "{}",
+            ),
+        )
+
+    before = _database_snapshot(db_path)
+
+    with pytest.raises(ContinuityError):
+        ContinuityStore(db_path)
+
+    after = _database_snapshot(db_path)
+
+    assert after == before
+
+
+def test_v1_migration_rejects_orphan_event_conversation_without_mutation(
+    tmp_path,
+):
+    db_path = tmp_path / "v1-orphan-event-conversation.sqlite3"
+    _create_v1_database(db_path)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE events SET conversation_id=? WHERE event_id=?",
+            ("missing-conversation", "rollback-event"),
+        )
+
+    before = _database_snapshot(db_path)
+
+    with pytest.raises(ContinuityError):
+        ContinuityStore(db_path)
+
+    after = _database_snapshot(db_path)
+
+    assert after == before
+
+
+def test_v1_external_writer_between_prevalidation_and_wal_is_rejected_after_wal_switch(
+    tmp_path, monkeypatch
+):
+    """Characterize an external writer in the validation-to-WAL window."""
+    db_path = tmp_path / "v1-external-writer-race.sqlite3"
+    _create_v1_database(db_path)
+
+    before = _database_snapshot(db_path)
+    assert before[2].lower() == "delete"
+
+    original_enable_wal = ContinuityStore._enable_wal
+
+    def inject_external_writer_before_wal(self, conn):
+        # This connection deliberately ignores ARKI's .init.lock.
+        external = sqlite3.connect(db_path, timeout=5)
+        try:
+            external.execute(
+                """
+                INSERT INTO conversations
+                    (conversation_id, project_id, model, started_at, metadata_json)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    "external-orphan-conversation",
+                    "missing-external-project",
+                    None,
+                    "2026-01-02T00:00:00+00:00",
+                    "{}",
+                ),
+            )
+            external.commit()
+        finally:
+            external.close()
+
+        # Continue with the real WAL activation.
+        original_enable_wal(self, conn)
+
+    monkeypatch.setattr(
+        ContinuityStore,
+        "_enable_wal",
+        inject_external_writer_before_wal,
+    )
+
+    with pytest.raises(
+        ContinuityError,
+        match="orphan reference in conversations.project_id",
+    ):
+        ContinuityStore(db_path)
+
+    after = _database_snapshot(db_path)
+
+    # The second validation rejects migration, but WAL has already changed.
+    assert after[2].lower() == "wal"
+
+    with sqlite3.connect(db_path) as conn:
+        orphan = conn.execute(
+            """
+            SELECT conversation_id, project_id
+            FROM conversations
+            WHERE conversation_id='external-orphan-conversation'
+            """
+        ).fetchone()
+
+    assert orphan == (
+        "external-orphan-conversation",
+        "missing-external-project",
+    )
