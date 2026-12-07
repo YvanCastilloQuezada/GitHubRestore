@@ -1,7 +1,9 @@
 from __future__ import annotations
+import copy
 
 import hashlib
 import json
+import re
 from collections import defaultdict
 from typing import Any
 
@@ -42,6 +44,49 @@ def validate_semantic_graph(nodes: list[dict], edges: list[dict]) -> None:
                 f"Edge references missing node: {edge.get('id')}"
             )
 
+        if edge.get("type") == "EXPORTS":
+            if source.get("type") != "FILE":
+                raise ValueError("EXPORTS source must be a FILE")
+            if target.get("type") != "DECLARATION":
+                raise ValueError("EXPORTS target must be a DECLARATION")
+            evidence = edge.get("evidence")
+            if not isinstance(evidence, dict):
+                raise ValueError("EXPORTS edge requires evidence")
+            if not isinstance(evidence.get("exported_name"), str) or not evidence["exported_name"]:
+                raise ValueError("EXPORTS edge requires exported name")
+            if evidence.get("resolution") != "RESOLVED":
+                raise ValueError("EXPORTS edge must have resolved target")
+            if evidence.get("export_kind") not in {
+                "DIRECT_EXPORT", "RE_EXPORT", "STAR_RE_EXPORT", "UNKNOWN"
+            }:
+                raise ValueError("EXPORTS edge has unsupported export kind")
+            continue
+
+        if edge.get("type") == "IMPORTS":
+            if edge.get("status") != "RESOLVED":
+                raise ValueError("IMPORTS edge must have RESOLVED status")
+            if source.get("type") != "FILE":
+                raise ValueError("IMPORTS source must be a FILE")
+            if target.get("type") != "FILE":
+                raise ValueError("IMPORTS target must be a FILE")
+
+            evidence = edge.get("evidence")
+            if not isinstance(evidence, dict):
+                raise ValueError("IMPORTS edge requires evidence")
+
+            module = evidence.get("module")
+            line = evidence.get("line")
+
+            if not isinstance(module, str) or not module.strip():
+                raise ValueError("IMPORTS edge requires a non-empty module")
+            if (
+                not isinstance(line, int)
+                or isinstance(line, bool)
+                or line <= 0
+            ):
+                raise ValueError("IMPORTS edge requires a positive line")
+            continue
+
         if edge.get("type") != "CALLS":
             continue
 
@@ -76,32 +121,144 @@ def validate_semantic_graph(nodes: list[dict], edges: list[dict]) -> None:
 
         attached = outgoing_calls.get(node["id"], [])
         resolution = node.get("resolution")
+        declaration_id = node.get("resolved_declaration_id")
 
-        if resolution == "RESOLVED" and len(attached) != 1:
-            raise ValueError(
-                "RESOLVED call site must have exactly one CALLS edge"
-            )
+        if resolution not in {
+            "RESOLVED",
+            "TARGET_NOT_IN_PROJECT",
+            "UNRESOLVED",
+        }:
+            raise ValueError("CALL_SITE has unsupported resolution state")
 
-        if resolution != "RESOLVED" and attached:
-            raise ValueError(
-                "Unresolved call site cannot have CALLS edges"
-            )
+        if resolution == "RESOLVED":
+            if not declaration_id:
+                raise ValueError(
+                    "RESOLVED call site requires declaration identity"
+                )
+            if len(attached) != 1:
+                raise ValueError(
+                    "RESOLVED call site must have exactly one CALLS edge"
+                )
+
+        elif resolution == "TARGET_NOT_IN_PROJECT":
+            if not declaration_id:
+                raise ValueError(
+                    "TARGET_NOT_IN_PROJECT requires declaration identity"
+                )
+            if attached:
+                raise ValueError(
+                    "Non-resolved call site cannot have CALLS edges"
+                )
+
+        else:
+            if declaration_id is not None:
+                raise ValueError(
+                    "UNRESOLVED call site cannot have declaration identity"
+                )
+            if attached:
+                raise ValueError(
+                    "Non-resolved call site cannot have CALLS edges"
+                )
+
+
+def _validate_project_provenance(
+    project: dict[str, Any],
+    commit: str,
+) -> dict[str, Any]:
+    """Validate the canonical TypeScript project and its Git evidence."""
+
+    if project.get("schema") != "ARE_TYPESCRIPT_PROJECT_0.4":
+        raise ValueError("Unsupported TypeScript project schema")
+
+    provenance = project.get("git_provenance")
+    if not isinstance(provenance, dict):
+        raise ValueError("Verified Git provenance is required")
+
+    if provenance.get("schema") != "ARE_GIT_PROJECT_PROVENANCE_0.1":
+        raise ValueError("Unsupported Git project provenance schema")
+
+    if provenance.get("status") != "VERIFIED":
+        raise ValueError("Git project provenance is not VERIFIED")
+
+    if provenance.get("production_readiness") != "NO_GREEN":
+        raise ValueError("Git provenance must remain NO_GREEN")
+
+    identity = provenance.get("repository_identity")
+    if not isinstance(identity, dict):
+        raise ValueError("Repository identity evidence is required")
+
+    if identity.get("schema") != "ARE_GIT_REPOSITORY_IDENTITY_0.1":
+        raise ValueError("Unsupported Git repository identity schema")
+
+    common_dir = identity.get("common_dir")
+    if not isinstance(common_dir, str) or not common_dir.strip():
+        raise ValueError("Git repository common_dir is required")
+
+    object_format = identity.get("object_format")
+    object_lengths = {"sha1": 40, "sha256": 64}
+    expected_length = object_lengths.get(object_format)
+    if expected_length is None:
+        raise ValueError("Unsupported Git object format")
+
+    identity_sha256 = identity.get("identity_sha256")
+    if (
+        not isinstance(identity_sha256, str)
+        or re.fullmatch(r"[0-9a-f]{64}", identity_sha256) is None
+    ):
+        raise ValueError("Invalid Git repository identity hash")
+
+    commit_evidence = provenance.get("commit")
+    if not isinstance(commit_evidence, dict):
+        raise ValueError("Git commit evidence is required")
+
+    if commit_evidence.get("commit") != commit:
+        raise ValueError("Git provenance commit does not match project commit")
+
+    if commit_evidence.get("repository_identity") != identity_sha256:
+        raise ValueError("Git commit repository identity mismatch")
+
+    if (
+        not isinstance(commit, str)
+        or re.fullmatch(r"[0-9a-f]{%d}" % expected_length, commit) is None
+    ):
+        raise ValueError("Invalid project Git commit ID")
+
+    parents = commit_evidence.get("parents")
+    if not isinstance(parents, list):
+        raise ValueError("Git commit parents must be a list")
+
+    for parent in parents:
+        if (
+            not isinstance(parent, str)
+            or re.fullmatch(
+                r"[0-9a-f]{%d}" % expected_length,
+                parent,
+            ) is None
+        ):
+            raise ValueError("Invalid Git parent commit ID")
+
+    return copy.deepcopy(provenance)
 
 
 def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
-    if project.get("schema") != "ARE_TYPESCRIPT_PROJECT_0.1":
+    if not isinstance(project, dict):
+        raise ValueError("TypeScript project must be an object")
+
+    if project.get("schema") != "ARE_TYPESCRIPT_PROJECT_0.4":
         raise ValueError("Unsupported TypeScript project schema")
 
     commit = project.get("commit")
     if not commit:
         raise ValueError("Project commit is required")
 
+    git_provenance = _validate_project_provenance(project, commit)
+
     nodes: dict[str, dict] = {}
     edges: list[dict] = []
     diagnostics: list[dict] = []
+    support_paths = set(project.get("support_paths", []))
 
     file_nodes: dict[str, str] = {}
-    declarations_by_semantic: dict[str, list[str]] = defaultdict(list)
     declarations_by_id: dict[str, str] = {}
     declarations_by_location: dict[tuple[str, str], list[str]] = defaultdict(list)
 
@@ -195,9 +352,6 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
 
             declarations_by_location[location].append(declaration_id)
 
-            if semantic:
-                declarations_by_semantic[semantic].append(declaration_id)
-
             add_edge(
                 "DECLARES",
                 file_id,
@@ -208,6 +362,53 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
     for file in project.get("files", []):
         source_path = file["path"]
         source_file_id = file_nodes[source_path]
+
+        for exported in file.get("exports", []):
+            target_declaration_id = exported.get("target_declaration_id")
+            target_id = declarations_by_id.get(target_declaration_id)
+            if target_id:
+                if exported["resolution"] != "RESOLVED":
+                    raise ValueError(
+                        "Resolved semantic export has inconsistent resolution state"
+                    )
+                add_edge(
+                    "EXPORTS",
+                    source_file_id,
+                    target_id,
+                    {
+                        "exported_name": exported["exported_name"],
+                        "export_kind": exported["export_kind"],
+                        "target_symbol_id": exported.get("target_symbol_id"),
+                        "resolution": exported["resolution"],
+                    },
+                )
+            else:
+                resolution = exported["resolution"]
+                if resolution == "RESOLVED":
+                    raise ValueError(
+                        "Resolved export target is missing from semantic declarations"
+                    )
+                diagnostic_type = (
+                    "EXPORT_TARGET_UNKNOWN"
+                    if resolution == "UNKNOWN"
+                    else "EXPORT_TARGET_NOT_IN_PROJECT"
+                )
+                diagnostics.append({
+                    "type": diagnostic_type,
+                    "source_path": source_path,
+                    "exported_name": exported["exported_name"],
+                    "target_declaration_id": target_declaration_id,
+                    "target_symbol_id": exported.get("target_symbol_id"),
+                    "resolution": resolution,
+                    "export_kind": exported["export_kind"],
+                })
+
+        if file.get("export_resolution") != "RESOLVED":
+            diagnostics.append({
+                "type": "EXPORT_SURFACE_INCOMPLETE",
+                "source_path": source_path,
+                "status": file.get("export_resolution"),
+            })
 
         for imported in file.get("imports", []):
             target_path = imported.get("resolved_path")
@@ -223,6 +424,15 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
                         "line": imported["line"],
                     },
                 )
+            elif target_path in support_paths:
+                diagnostics.append({
+                    "type": "IMPORT_RESOLVED_IN_SUPPORT",
+                    "source_path": source_path,
+                    "support_path": target_path,
+                    "module": imported["module"],
+                    "line": imported["line"],
+                    "status": "RESOLVED_OUTSIDE_SELECTED_SET",
+                })
             else:
                 diagnostics.append({
                     "type": "IMPORT_NOT_IN_PROJECT",
@@ -309,19 +519,6 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
                         "semantic_symbol": semantic,
                     },
                 )
-            elif resolution == "OVERLOAD_SET":
-                for target in targets:
-                    add_edge(
-                        "CALLS",
-                        call_id,
-                        target,
-                        {
-                            "path": source_path,
-                            "line": call["line"],
-                            "semantic_symbol": semantic,
-                        },
-                        "OVERLOAD_SET",
-                    )
             else:
                 diagnostics.append({
                     "type": "CALL_TARGET_NOT_RESOLVED",
@@ -337,7 +534,7 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
     unresolved_calls = sum(
         1 for node in nodes.values()
         if node["type"] == "CALL_SITE"
-        and node["resolution"] not in ("RESOLVED", "OVERLOAD_SET")
+        and node["resolution"] != "RESOLVED"
     )
 
     return {
@@ -345,6 +542,7 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
         "version": "0.2.0",
         "repository": project.get("repository"),
         "commit": commit,
+        "git_provenance": git_provenance,
         "nodes": list(nodes.values()),
         "edges": edges,
         "diagnostics": diagnostics,
@@ -363,12 +561,8 @@ def build_semantic_graph(project: dict[str, Any]) -> dict[str, Any]:
                 if n["type"] == "CALL_SITE"
                 and n["resolution"] == "RESOLVED"
             ),
-            "overload_call_sites": sum(
-                1 for n in nodes.values()
-                if n["type"] == "CALL_SITE"
-                and n["resolution"] == "OVERLOAD_SET"
-            ),
             "unresolved_calls": unresolved_calls,
+            "exports": sum(1 for edge in edges if edge["type"] == "EXPORTS"),
             "edges": len(edges),
         },
         "production_readiness": "NO_GREEN",
