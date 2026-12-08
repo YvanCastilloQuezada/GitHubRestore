@@ -6,6 +6,7 @@ import pytest
 
 from are.copilot.config import CopilotConfig
 from are.copilot.runtime import CopilotRuntime, CopilotError
+from are.copilot.llama_cpp import LlamaCppError
 
 
 class FakeStore:
@@ -56,13 +57,19 @@ class FakeStore:
         }
 
     def record(self, project_id, event_type, payload, **kwargs):
-        self.rows.append({
+        row = {
+            "event_id": f"fake-event-{len(self.rows) + 1}",
             "project_id": project_id,
+            "conversation_id": kwargs.get("conversation_id"),
             "event_type": event_type,
             "payload": payload,
-            **kwargs,
+            "source": kwargs.get("source") or {},
+            "created_at": "2026-12-08T00:00:00+00:00",
             "sequence": len(self.rows) + 1,
-        })
+            **kwargs,
+        }
+        self.rows.append(row)
+        return dict(row)
 
 
 class FakeTools:
@@ -149,6 +156,7 @@ def test_tool_call_cycle_executes_and_returns_final_answer():
 
     assert result["answer"] == "Estado consultado: bonsai-base."
     assert result["tool_calls_executed"] == 1
+    assert result["tool_calls_attempted"] == 1
     assert tools.calls[0][0] == "repository_status"
 
     evidence_events = [
@@ -300,6 +308,7 @@ def test_tool_errors_are_returned_as_failed_results():
     result = runtime.chat("conv-9", "Consulta un repositorio")
 
     assert result["tool_calls_executed"] == 1
+    assert result["tool_calls_attempted"] == 1
     assert any(
         row["payload"].get("kind") == "tool_error"
         for row in store.rows
@@ -348,6 +357,8 @@ def test_historical_evidence_is_recovered_as_verified_system_context():
     result = runtime.chat(conversation_id, "Recupera la consulta anterior.")
 
     assert result["tool_calls_executed"] == 0
+    assert result["tool_calls_attempted"] == 0
+    assert result["execution_trace"]["calls_attempted"] == 0
     assert tools.calls == []
 
     messages = runtime.conversation_model.chat_completion.call_args.args[0]
@@ -679,3 +690,316 @@ def test_c27_partial_recovery_warns_without_historical_evidence():
         "REGISTRO HISTORICO DE EVIDENCIA ARE" in message["content"]
         for message in messages
     )
+
+
+# CP-I2.9 — Pruebas adversariales del contrato de respuesta del runtime.
+
+@pytest.mark.parametrize(
+    ("response", "error_code"),
+    [
+        (None, "LLAMA_CPP_RESPONSE_SCHEMA_INVALID"),
+        ([], "LLAMA_CPP_RESPONSE_SCHEMA_INVALID"),
+        ({}, "LLAMA_CPP_FINISH_REASON_INVALID"),
+        (
+            {"finish_reason": "stop", "content": "ok"},
+            "LLAMA_CPP_TOOL_CALLS_SCHEMA_INVALID",
+        ),
+        (
+            {
+                "finish_reason": "stop",
+                "tool_calls": "no-es-una-lista",
+                "content": "ok",
+            },
+            "LLAMA_CPP_TOOL_CALLS_SCHEMA_INVALID",
+        ),
+        (
+            {
+                "finish_reason": "stop",
+                "tool_calls": [],
+                "content": None,
+            },
+            "LLAMA_CPP_CONTENT_SCHEMA_INVALID",
+        ),
+        (
+            {
+                "finish_reason": "length",
+                "tool_calls": [],
+                "content": "truncado",
+            },
+            "LLAMA_CPP_RESPONSE_INCOMPLETE",
+        ),
+        (
+            {
+                "finish_reason": "unknown",
+                "tool_calls": [],
+                "content": "respuesta",
+            },
+            "LLAMA_CPP_FINISH_REASON_INVALID",
+        ),
+        (
+            {
+                "finish_reason": "stop",
+                "tool_calls": [None],
+                "content": "respuesta",
+            },
+            "LLAMA_CPP_UNEXPECTED_TOOL_CALLS_WITH_STOP",
+        ),
+        (
+            {
+                "finish_reason": "tool_calls",
+                "tool_calls": [],
+                "content": "",
+            },
+            "LLAMA_CPP_MISSING_TOOL_CALLS",
+        ),
+    ],
+)
+def test_invalid_runtime_response_is_rejected_before_tool_execution(
+    response, error_code
+):
+    runtime, _, tools = make_runtime()
+    runtime.conversation_model.chat_completion = Mock(return_value=response)
+    runtime._execute_tool = Mock(wraps=runtime._execute_tool)
+
+    with pytest.raises(LlamaCppError, match=error_code):
+        runtime.chat("cp-i29-invalid", "Prueba adversarial")
+
+    runtime._execute_tool.assert_not_called()
+    assert tools.calls == []
+
+
+def test_tool_call_with_invalid_structure_is_rejected_before_execution():
+    runtime, _, tools = make_runtime()
+    response = {
+        "content": "",
+        "finish_reason": "tool_calls",
+        "tool_calls": [None],
+    }
+    runtime.conversation_model.chat_completion = Mock(return_value=response)
+    runtime._execute_tool = Mock(wraps=runtime._execute_tool)
+
+    with pytest.raises(CopilotError, match="TOOL_CALL_SCHEMA_INVALID"):
+        runtime.chat("cp-i29-invalid-call", "Prueba adversarial")
+
+    runtime._execute_tool.assert_not_called()
+    assert tools.calls == []
+
+
+def test_final_response_without_content_is_rejected_before_tool_execution():
+    runtime, _, tools = make_runtime()
+    runtime.conversation_model.chat_completion = Mock(return_value={
+        "finish_reason": "stop",
+        "tool_calls": [],
+        "content": "",
+    })
+    runtime._execute_tool = Mock(wraps=runtime._execute_tool)
+
+    with pytest.raises(LlamaCppError, match="LLAMA_CPP_EMPTY_FINAL_RESPONSE"):
+        runtime.chat("cp-i29-empty", "Prueba respuesta vacía")
+
+    runtime._execute_tool.assert_not_called()
+    assert tools.calls == []
+
+
+def test_valid_tool_call_still_executes_after_runtime_validation():
+    runtime, _, tools = make_runtime()
+    runtime.conversation_model.chat_completion = Mock(side_effect=[
+        tool_response(),
+        final_response(),
+    ])
+    runtime._execute_tool = Mock(wraps=runtime._execute_tool)
+
+    result = runtime.chat(
+        "cp-i29-valid",
+        "Consulta el estado del repositorio",
+    )
+
+    assert result["tool_calls_executed"] == 1
+    assert len(tools.calls) == 1
+    runtime._execute_tool.assert_called_once()
+
+
+def test_tool_schema_catalog_matches_authorized_provider_catalog():
+    from are.copilot.runtime import TOOL_SCHEMAS
+    from are.copilot.tools import AREReadOnlyTools
+
+    schema_names = {
+        item["function"]["name"]
+        for item in TOOL_SCHEMAS
+    }
+    assert schema_names == AREReadOnlyTools.TOOL_NAMES
+    assert len(schema_names) == 20
+    for item in TOOL_SCHEMAS:
+        assert item["function"]["parameters"]["additionalProperties"] is False
+
+# CP-INTEGRATION-09B: CODER FUNCTION CALLING
+
+def test_code_task_coder_executes_read_only_tool_cycle():
+    from are.copilot.runtime import TOOL_SCHEMAS
+    runtime, store, tools = make_runtime()
+
+    runtime.conversation_model.chat = Mock(
+        side_effect=["Brief E2B", "Síntesis crítica E2B"]
+    )
+    runtime.coder_model.chat = Mock(
+        side_effect=AssertionError(
+            "El Coder no debe utilizar chat textual con herramientas configuradas"
+        )
+    )
+    runtime.coder_model.chat_completion = Mock(side_effect=[
+        tool_response(call_id="coder-call-001"),
+        final_response("Análisis técnico basado en evidencia local."),
+    ])
+
+    result = runtime.code_task(
+        "conv-coder-tools",
+        "Inspecciona el estado del repositorio y analiza sus riesgos.",
+    )
+
+    assert result["technical_result"] == (
+        "Análisis técnico basado en evidencia local."
+    )
+    assert result["answer"] == "Síntesis crítica E2B"
+    assert result["tool_calls_executed"] == 1
+    assert result["tool_calls_attempted"] == 1
+    assert result["execution_status"] == "NOT_EXECUTED"
+
+    runtime.coder_model.chat.assert_not_called()
+    assert runtime.coder_model.chat_completion.call_count == 2
+    assert runtime.conversation_model.chat.call_count == 2
+
+    assert len(tools.calls) == 1
+    assert tools.calls[0][0] == "repository_status"
+
+    first_request = runtime.coder_model.chat_completion.call_args_list[0]
+    assert first_request.kwargs["tools"] == TOOL_SCHEMAS
+    assert first_request.kwargs["tool_choice"] == "auto"
+    assert first_request.kwargs["parallel_tool_calls"] is False
+
+    second_request = runtime.coder_model.chat_completion.call_args_list[1]
+    second_messages = second_request.args[0]
+
+    tool_messages = [
+        message for message in second_messages
+        if message.get("role") == "tool"
+    ]
+    assert len(tool_messages) == 1
+    assert tool_messages[0]["tool_call_id"] == "coder-call-001"
+    assert '"ok":true' in tool_messages[0]["content"]
+
+    evidence_events = [
+        row for row in store.rows
+        if row["event_type"] == "evidence.attach"
+    ]
+    assert len(evidence_events) == 1
+
+    progress_events = [
+        row for row in store.rows
+        if row["event_type"] == "progress.record"
+        and row["payload"].get("kind") == "code_specialist_response"
+    ]
+    assert len(progress_events) == 1
+    assert progress_events[0]["payload"]["tool_calls_executed"] == 1
+    assert progress_events[0]["payload"]["tool_calls_attempted"] == 1
+    assert progress_events[0]["payload"]["execution_status"] == "NOT_EXECUTED"
+
+
+
+def test_code_task_without_tools_reports_zero_attempts_and_trace():
+    runtime, store, tools = make_runtime()
+    runtime.read_only_tools = None
+
+    runtime.conversation_model.chat = Mock(
+        side_effect=["Brief E2B", "Síntesis crítica E2B"]
+    )
+    runtime.coder_model.chat = Mock(
+        return_value="Análisis técnico sin acceso a herramientas."
+    )
+    runtime.coder_model.chat_completion = Mock(
+        side_effect=AssertionError(
+            "Sin adaptador, Coder no debe invocar el ciclo de herramientas"
+        )
+    )
+
+    result = runtime.code_task(
+        "conv-coder-no-tools",
+        "Analiza la arquitectura sin ejecutar consultas al repositorio.",
+    )
+
+    assert result["technical_result"] == (
+        "Análisis técnico sin acceso a herramientas."
+    )
+    assert result["answer"] == "Síntesis crítica E2B"
+    assert result["tool_calls_attempted"] == 0
+    assert result["tool_calls_executed"] == 0
+    assert result["execution_status"] == "NOT_EXECUTED"
+
+    trace = result["execution_trace"]
+    assert trace == {
+        "calls_attempted": 0,
+        "evidence_records_persisted": 0,
+        "tool_errors": 0,
+        "trace_failures": 0,
+        "records": [],
+    }
+
+    runtime.coder_model.chat.assert_called_once()
+    runtime.coder_model.chat_completion.assert_not_called()
+    assert runtime.conversation_model.chat.call_count == 2
+    assert tools.calls == []
+
+    progress_events = [
+        row for row in store.rows
+        if row["event_type"] == "progress.record"
+        and row["payload"].get("kind") == "code_specialist_response"
+    ]
+
+    assert len(progress_events) == 1
+    payload = progress_events[0]["payload"]
+    assert payload["tool_calls_attempted"] == 0
+    assert payload["tool_calls_executed"] == 0
+    assert payload["execution_trace"] == trace
+    assert payload["execution_status"] == "NOT_EXECUTED"
+
+
+def test_code_task_coder_rejects_unauthorized_tool_before_execution():
+    runtime, _, tools = make_runtime()
+
+    runtime.conversation_model.chat = Mock(
+        side_effect=["Brief E2B", "Síntesis E2B"]
+    )
+    runtime.coder_model.chat_completion = Mock(
+        return_value=tool_response(name="execute_shell")
+    )
+
+    with pytest.raises(CopilotError, match="TOOL_NAME_NOT_AUTHORIZED"):
+        runtime.code_task(
+            "conv-coder-unauthorized",
+            "Intenta consultar una operación no autorizada.",
+        )
+
+    assert tools.calls == []
+    runtime.coder_model.chat_completion.assert_called_once()
+    runtime.conversation_model.chat.assert_called_once()
+
+
+def test_code_task_coder_enforces_tool_call_limit():
+    runtime, _, tools = make_runtime()
+
+    runtime.conversation_model.chat = Mock(
+        side_effect=["Brief E2B", "Síntesis E2B"]
+    )
+    runtime.coder_model.chat_completion = Mock(side_effect=[
+        tool_response(call_id=f"coder-call-{index}")
+        for index in range(1, 7)
+    ])
+
+    with pytest.raises(CopilotError, match="MAX_TOOL_CALLS_EXCEEDED"):
+        runtime.code_task(
+            "conv-coder-limit",
+            "Consulta repetidamente el repositorio.",
+        )
+
+    assert len(tools.calls) == 5
+    assert runtime.coder_model.chat_completion.call_count == 6
+    runtime.conversation_model.chat.assert_called_once()

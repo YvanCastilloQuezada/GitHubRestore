@@ -28,6 +28,7 @@ dev = [
 
 [project.scripts]
 are = "are.cli:main"
+are-copilot = "are.copilot.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["are*"]

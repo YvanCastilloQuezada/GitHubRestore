@@ -76,11 +76,35 @@ def test_code_task_delegates_to_coder_and_marks_not_executed():
     store = FakeStore()
     runtime = CopilotRuntime(CopilotConfig(), store)
     runtime.coder_model.chat = Mock(return_value="Propuesta de parche")
-    runtime.conversation_model.chat = Mock(return_value="Síntesis E2B")
+    runtime.conversation_model.chat = Mock(
+        side_effect=["Brief E2B", "Síntesis E2B"]
+    )
     result = runtime.code_task("conv-3", "Corrige el parser")
+    assert result["preanalysis"] == "Brief E2B"
     assert result["technical_result"] == "Propuesta de parche"
+    assert result["answer"] == "Síntesis E2B"
     assert result["execution_status"] == "NOT_EXECUTED"
-    assert any(r["event_type"] == "progress.record" for r in store.rows)
+
+    assert runtime.conversation_model.chat.call_count == 2
+    runtime.coder_model.chat.assert_called_once()
+
+    preanalysis_messages = runtime.conversation_model.chat.call_args_list[0].args[0]
+    synthesis_messages = runtime.conversation_model.chat.call_args_list[1].args[0]
+    coder_messages = runtime.coder_model.chat.call_args.args[0]
+
+    assert "PREANALISIS TECNICO" in preanalysis_messages[0]["content"]
+    assert "REVISION CRITICA" in synthesis_messages[0]["content"]
+    assert "BRIEF PREANALISIS E2B" in coder_messages[-1]["content"]
+    assert "Brief E2B" in coder_messages[-1]["content"]
+    assert "Brief E2B" in synthesis_messages[-1]["content"]
+
+    progress = [
+        r for r in store.rows
+        if r["event_type"] == "progress.record"
+    ]
+    assert len(progress) == 1
+    assert progress[0]["payload"]["preanalysis"] == "Brief E2B"
+    assert progress[0]["payload"]["execution_status"] == "NOT_EXECUTED"
 
 
 def test_chat_recovers_old_history_after_interleaved_project_activity():

@@ -161,6 +161,8 @@ def test_real_sqlite_recovers_verified_history_and_evidence(tmp_path):
     # La recuperación no debe ejecutar herramientas.
     # El runtime se construyó sin adaptador de herramientas.
     assert result["tool_calls_executed"] == 0
+    assert result["tool_calls_attempted"] == 0
+    assert result["execution_trace"]["calls_attempted"] == 0
 
     # El historial nuevo se conserva en la misma base real.
     after = store.verified_conversation_events(
@@ -470,16 +472,20 @@ def test_c27_e1_code_task_excludes_foreign_conversation_evidence(tmp_path):
     )
 
     runtime.coder_model.chat.assert_called_once()
-    runtime.conversation_model.chat.assert_called_once()
+    assert runtime.conversation_model.chat.call_count == 2
 
     coder_messages = runtime.coder_model.chat.call_args.args[0]
-    synthesis_messages = runtime.conversation_model.chat.call_args.args[0]
+    preanalysis_messages = runtime.conversation_model.chat.call_args_list[0].args[0]
+    synthesis_messages = runtime.conversation_model.chat.call_args_list[1].args[0]
 
     coder_context = _messages_as_text(coder_messages)
+    preanalysis_context = _messages_as_text(preanalysis_messages)
     synthesis_context = _messages_as_text(synthesis_messages)
 
+    assert "AUTHORIZED_CODE_TASK_CONTEXT" in preanalysis_context
     assert "AUTHORIZED_CODE_TASK_CONTEXT" in coder_context
     assert "Revisa el estado del repositorio." not in coder_context
+    assert foreign_evidence["evidence_sha256"] not in preanalysis_context
     assert foreign_evidence["evidence_sha256"] not in coder_context
 
     # La síntesis recibe tarea y resultado técnico, no historial recuperado.
@@ -522,16 +528,20 @@ def test_c27_e2_code_task_excludes_foreign_project_evidence(tmp_path):
     )
 
     runtime.coder_model.chat.assert_called_once()
-    runtime.conversation_model.chat.assert_called_once()
+    assert runtime.conversation_model.chat.call_count == 2
 
     coder_messages = runtime.coder_model.chat.call_args.args[0]
-    synthesis_messages = runtime.conversation_model.chat.call_args.args[0]
+    preanalysis_messages = runtime.conversation_model.chat.call_args_list[0].args[0]
+    synthesis_messages = runtime.conversation_model.chat.call_args_list[1].args[0]
 
     coder_context = _messages_as_text(coder_messages)
+    preanalysis_context = _messages_as_text(preanalysis_messages)
     synthesis_context = _messages_as_text(synthesis_messages)
 
+    assert "AUTHORIZED_CODE_PROJECT_CONTEXT" in preanalysis_context
     assert "AUTHORIZED_CODE_PROJECT_CONTEXT" in coder_context
     assert "Revisa el estado del repositorio." not in coder_context
+    assert foreign_evidence["evidence_sha256"] not in preanalysis_context
     assert foreign_evidence["evidence_sha256"] not in coder_context
 
     assert "ANALISIS_TECNICO_PROYECTO_AUTORIZADO" in synthesis_context

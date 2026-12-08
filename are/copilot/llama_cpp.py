@@ -137,8 +137,22 @@ class LlamaCppClient:
         if not isinstance(tool_calls, list):
             raise LlamaCppError("LLAMA_CPP_TOOL_CALLS_SCHEMA_INVALID")
 
-        if finish_reason == "tool_calls" and not tool_calls:
-            raise LlamaCppError("LLAMA_CPP_MISSING_TOOL_CALLS")
+        if finish_reason == "length":
+            raise LlamaCppError("LLAMA_CPP_RESPONSE_INCOMPLETE")
+
+        if finish_reason not in {"stop", "tool_calls"}:
+            raise LlamaCppError("LLAMA_CPP_FINISH_REASON_INVALID")
+
+        if finish_reason == "tool_calls":
+            if not tool_calls:
+                raise LlamaCppError("LLAMA_CPP_MISSING_TOOL_CALLS")
+        else:
+            if tool_calls:
+                raise LlamaCppError(
+                    "LLAMA_CPP_UNEXPECTED_TOOL_CALLS_WITH_STOP"
+                )
+            if not isinstance(content, str) or not content.strip():
+                raise LlamaCppError("LLAMA_CPP_EMPTY_FINAL_RESPONSE")
 
         return {
             "content": content or "",
@@ -161,6 +175,16 @@ class LlamaCppClient:
             temperature=temperature,
             max_tokens=max_tokens,
         )
+
+        if result["finish_reason"] != "stop":
+            raise LlamaCppError(
+                "LLAMA_CPP_TEXT_CHAT_NOT_FINISHED"
+            )
+
+        if result["tool_calls"]:
+            raise LlamaCppError(
+                "LLAMA_CPP_UNEXPECTED_TOOL_CALLS_IN_TEXT_CHAT"
+            )
 
         content = result["content"]
         if not content.strip():
