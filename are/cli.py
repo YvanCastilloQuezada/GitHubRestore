@@ -11,12 +11,14 @@ from .intelligence.mo12i.mo12g_adapter import normalize_graph
 from .intelligence.mo12i.mo12g_lineage import enrich_lineage
 from .intelligence.mo12i.util import dump_json, load_json, sha256_file
 from .intelligence.unified_graph.cli import add_parser as add_unified_graph_parser, run as run_unified_graph
+from .copilot.cli import add_parser as add_copilot_parser, run as run_copilot
 
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(prog="are", description="ARKI Recovery Engine — local READ-ONLY Git inventory")
     subparsers = parser.add_subparsers(dest="command", required=True)
+    add_copilot_parser(subparsers)
     scan_parser = subparsers.add_parser("scan", help="Discover and inventory local Git repositories and worktrees")
     scan_parser.add_argument("--roots", nargs="+", required=True, help="One or more directories to scan")
     scan_parser.add_argument("--output", default="reports", help="Output directory for reports")
@@ -58,7 +60,10 @@ def main():
 
     unified_graph_parser = add_unified_graph_parser(intelligence_sub)
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+
+    if args.command == "copilot":
+        return run_copilot(args)
 
     if args.command == "scan":
         if args.max_depth < 0:
